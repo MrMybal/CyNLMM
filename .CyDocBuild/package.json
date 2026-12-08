@@ -1,0 +1,14 @@
+{
+  "name": "cynlmm-documentation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node verify-version.mjs && cydoc build cydoc.config.json",
+    "check": "node verify-version.mjs && cydoc check cydoc.config.json"
+  },
+  "devDependencies": {
+    "cydoc": "file:vendor/cydoc-0.2.0.tgz"
+  }
+}

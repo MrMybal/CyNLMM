@@ -1,0 +1,1225 @@
+{
+  "schemaVersion": 1,
+  "name": "CyNLMM — Cy Neural Learned Motion Matching",
+  "version": "0.1.0",
+  "defaultLocale": "en",
+  "locales": [
+    {
+      "code": "en",
+      "label": "English"
+    },
+    {
+      "code": "fr",
+      "label": "Français"
+    }
+  ],
+  "aliases": {},
+  "pages": [
+    {
+      "id": "baking",
+      "title": "Bake a motion bank",
+      "description": "Import BVH animation, choose a preset and train the runtime networks.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 2,
+      "revision": "1",
+      "previous": "quickstart",
+      "next": "cpu-runtime",
+      "locale": "en",
+      "html": "<h2 id=\"input\">Procedural bank or BVH<a class=\"heading-anchor\" href=\"#/en/baking/input\" aria-label=\"Link to Procedural bank or BVH\">#</a></h2><p>Without <code>--bvh</code>, <code>cynlmm-bake</code> uses its procedural 21-bone locomotion bank: walking, jogging, running, turns, strafing, stops and a randomized segment. Imported BVH clips are appended to that bank unless <code>--no-procedural</code> is supplied.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cynlmm-bake <span class=\"token parameter variable\">--preset</span> tiny <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--bvh</span> walk.bvh <span class=\"token parameter variable\">--bvh</span> run.bvh --bvh-scale <span class=\"token number\">0.01</span> <span class=\"token parameter variable\">--out</span> mocap.cynlmm</span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cynlmm-bake <span class=\"token parameter variable\">--preset</span> balanced <span class=\"token parameter variable\">--backend</span> auto <span class=\"token parameter variable\">--bvh</span> walk.bvh --no-procedural <span class=\"token parameter variable\">--out</span> locomotion.cynlmm</span></code></pre></div><p>Use <code>--bvh-scale</code> to convert source units to metres (default 0.01) and <code>--bvh-zup</code> for Z-up input. Retargeting maps common bone aliases, including <code>mixamorig:</code> prefixes, onto the neutral skeleton. Intermediate joints are folded into the mapped child. Inspect the result with your own clips; mapping names alone does not establish animation quality.</p>\n<h2 id=\"options\">Command-line options<a class=\"heading-anchor\" href=\"#/en/baking/options\" aria-label=\"Link to Command-line options\">#</a></h2><table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Meaning</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>--preset tiny|balanced</code></td>\n<td>Network sizes and training budget; default <code>balanced</code>.</td>\n</tr>\n<tr>\n<td><code>--backend auto|gpu|cpu</code></td>\n<td>Backend for supervised stages; default <code>auto</code>.</td>\n</tr>\n<tr>\n<td><code>--device name</code></td>\n<td>Vulkan device-name substring filter.</td>\n</tr>\n<tr>\n<td><code>--bvh file</code></td>\n<td>BVH input; repeat for multiple clips.</td>\n</tr>\n<tr>\n<td><code>--bvh-scale value</code></td>\n<td>Source-unit to metre conversion.</td>\n</tr>\n<tr>\n<td><code>--bvh-zup</code></td>\n<td>Convert Z-up input.</td>\n</tr>\n<tr>\n<td><code>--no-procedural</code></td>\n<td>Use only imported BVH; requires at least one clip.</td>\n</tr>\n<tr>\n<td><code>--seed value</code></td>\n<td>Training seed; default 1234.</td>\n</tr>\n<tr>\n<td><code>--threads count</code></td>\n<td>CPU worker count; 0 means all.</td>\n</tr>\n<tr>\n<td><code>--out file</code></td>\n<td>Output asset; default <code>locomotion.cynlmm</code>.</td>\n</tr>\n<tr>\n<td><code>--quiet</code></td>\n<td>Suppress training progress.</td>\n</tr>\n<tr>\n<td><code>--help</code></td>\n<td>Display usage and version.</td>\n</tr>\n</tbody></table>\n<p>An explicit <code>gpu</code> request needs the Vulkan-enabled build and a compatible device. <code>auto</code> selects a GPU when available. It does not move every training stage to the GPU.</p>\n<h2 id=\"training\">Training stages<a class=\"heading-anchor\" href=\"#/en/baking/training\" aria-label=\"Link to Training stages\">#</a></h2><p>The baker uses SiLU activations, Adam, EMA weights and a decaying learning rate. <code>BakeConfig::fromPreset</code> supplies the preset configuration; its public fields let C++ callers adjust the iteration counts, network shapes and loss weights.</p>\n<ol>\n<li>Train Compressor and Decompressor together as an autoencoder, with pose, velocity, latent regularization and temporal smoothness losses. Fold latent normalization into the Decompressor, then refine it with supervised training.</li>\n<li>Pretrain the Stepper on one-step deltas, then train multi-step BPTT rollouts with noisy starts and push-forward states.</li>\n<li>Train the Projector against exact KNN matches using exact queries, noisy queries and mixed trajectories.</li>\n<li>Evaluate reconstruction, rollout drift and memory use, and save the runtime networks and normalization data.</li>\n</ol>\n<p>GPU baking accelerates supervised Decompressor refinement, Stepper pretraining and Projector training through CyNNL. The autoencoder and BPTT rollout stages stay on CPU because they need input gradients. These stages can dominate the total time for <code>balanced</code>.</p>\n<table>\n<thead>\n<tr>\n<th>Preset</th>\n<th>Runtime network shapes</th>\n<th>Runtime parameters</th>\n<th>Example asset size</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>tiny</code></td>\n<td>All networks 64 × 2 hidden layers</td>\n<td>37,942</td>\n<td>About 153 KiB</td>\n</tr>\n<tr>\n<td><code>balanced</code></td>\n<td>Decompressor/Projector 128 × 3, Stepper 128 × 2</td>\n<td>133,238</td>\n<td>About 525 KiB</td>\n</tr>\n</tbody></table>\n<p>These sizes describe the included example bank. Use the actual serialized size and evaluation output for your asset. Keep the <code>.cynlmm</code> file with your application; the training-only Compressor and motion bank are not required by runtime sessions.</p>\n<h2 id=\"api\">C++ entry points<a class=\"heading-anchor\" href=\"#/en/baking/api\" aria-label=\"Link to C++ entry points\">#</a></h2><p>Include <code>cynlmm/bake/baker.hpp</code> and link <code>cynlmm::bake</code>. <code>bake(database, config, source)</code> accepts a prepared <code>MocapDatabase</code>; <code>bakeProcedural(config)</code> creates the built-in bank. Both return <code>Result&lt;BakeOutput&gt;</code>. Check <code>ok()</code> before accessing <code>value()</code>, then use <code>saveAsset(output.asset, path)</code> and check its returned <code>Status</code>.</p>\n",
+      "text": "Procedural bank or BVH # Without --bvh , cynlmm-bake uses its procedural 21-bone locomotion bank: walking, jogging, running, turns, strafing, stops and a randomized segment. Imported BVH clips are appended to that bank unless --no-procedural is supplied. sh Copy cynlmm-bake --preset tiny --backend cpu --bvh walk.bvh --bvh run.bvh --bvh-scale 0.01 --out mocap.cynlmm cynlmm-bake --preset balanced --backend auto --bvh walk.bvh --no-procedural --out locomotion.cynlmm Use --bvh-scale to convert source units to metres (default 0.01) and --bvh-zup for Z-up input. Retargeting maps common bone aliases, including mixamorig: prefixes, onto the neutral skeleton. Intermediate joints are folded into the mapped child. Inspect the result with your own clips; mapping names alone does not establish animation quality. Command-line options # Option Meaning --preset tiny|balanced Network sizes and training budget; default balanced . --backend auto|gpu|cpu Backend for supervised stages; default auto . --device name Vulkan device-name substring filter. --bvh file BVH input; repeat for multiple clips. --bvh-scale value Source-unit to metre conversion. --bvh-zup Convert Z-up input. --no-procedural Use only imported BVH; requires at least one clip. --seed value Training seed; default 1234. --threads count CPU worker count; 0 means all. --out file Output asset; default locomotion.cynlmm . --quiet Suppress training progress. --help Display usage and version. An explicit gpu request needs the Vulkan-enabled build and a compatible device. auto selects a GPU when available. It does not move every training stage to the GPU. Training stages # The baker uses SiLU activations, Adam, EMA weights and a decaying learning rate. BakeConfig::fromPreset supplies the preset configuration; its public fields let C++ callers adjust the iteration counts, network shapes and loss weights. Train Compressor and Decompressor together as an autoencoder, with pose, velocity, latent regularization and temporal smoothness losses. Fold latent normalization into the Decompressor, then refine it with supervised training. Pretrain the Stepper on one-step deltas, then train multi-step BPTT rollouts with noisy starts and push-forward states. Train the Projector against exact KNN matches using exact queries, noisy queries and mixed trajectories. Evaluate reconstruction, rollout drift and memory use, and save the runtime networks and normalization data. GPU baking accelerates supervised Decompressor refinement, Stepper pretraining and Projector training through CyNNL. The autoencoder and BPTT rollout stages stay on CPU because they need input gradients. These stages can dominate the total time for balanced . Preset Runtime network shapes Runtime parameters Example asset size tiny All networks 64 × 2 hidden layers 37,942 About 153 KiB balanced Decompressor/Projector 128 × 3, Stepper 128 × 2 133,238 About 525 KiB These sizes describe the included example bank. Use the actual serialized size and evaluation output for your asset. Keep the .cynlmm file with your application; the training-only Compressor and motion bank are not required by runtime sessions. C++ entry points # Include cynlmm/bake/baker.hpp and link cynlmm::bake . bake(database, config, source) accepts a prepared MocapDatabase ; bakeProcedural(config) creates the built-in bank. Both return Result<BakeOutput> . Check ok() before accessing value() , then use saveAsset(output.asset, path) and check its returned Status . cynlmm-bake --preset tiny --backend cpu --bvh walk.bvh --bvh run.bvh --bvh-scale 0.01 --out mocap.cynlmm cynlmm-bake --preset balanced --backend auto --bvh walk.bvh --no-procedural --out locomotion.cynlmm",
+      "headings": [
+        {
+          "id": "input",
+          "text": "Procedural bank or BVH",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "Command-line options",
+          "level": 2
+        },
+        {
+          "id": "training",
+          "text": "Training stages",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "C++ entry points",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2"
+      ],
+      "searchSections": [
+        {
+          "anchor": "input",
+          "start": 25,
+          "end": 810
+        },
+        {
+          "anchor": "options",
+          "start": 834,
+          "end": 1619
+        },
+        {
+          "anchor": "training",
+          "start": 1638,
+          "end": 3145
+        },
+        {
+          "anchor": "api",
+          "start": 3165,
+          "end": 3476
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "cynlmm-bake --preset tiny --backend cpu --bvh walk.bvh --bvh run.bvh --bvh-scale 0.01 --out mocap.cynlmm\ncynlmm-bake --preset balanced --backend auto --bvh walk.bvh --no-procedural --out locomotion.cynlmm",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "cpu-runtime",
+      "title": "CPU runtime",
+      "description": "Load an asset, animate characters and read poses for gameplay or skinning.",
+      "section": "Runtime",
+      "parent": "overview",
+      "order": 3,
+      "revision": "1",
+      "previous": "baking",
+      "next": "gpu-runtime",
+      "locale": "en",
+      "html": "<h2 id=\"create\">Create a session<a class=\"heading-anchor\" href=\"#/en/cpu-runtime/create\" aria-label=\"Link to Create a session\">#</a></h2><p>Include <code>cynlmm/core/cpu_session.hpp</code> and link <code>cynlmm::core</code>. The following function creates one character and advances it once. In an application, retain the asset, session and character ID, then set the desired motion and update every frame.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">\"cynlmm/core/cpu_session.hpp\"</span></span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;memory></span></span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;utility></span></span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cynlmm<span class=\"token double-colon punctuation\">::</span>Status <span class=\"token function\">firstTick</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">const</span> <span class=\"token keyword\">char</span><span class=\"token operator\">*</span> filename<span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\">    <span class=\"token keyword\">auto</span> loaded <span class=\"token operator\">=</span> cynlmm<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">loadAsset</span><span class=\"token punctuation\">(</span>filename<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>loaded<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> loaded<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">    <span class=\"token keyword\">auto</span> asset <span class=\"token operator\">=</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token generic-function\"><span class=\"token function\">make_shared</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span><span class=\"token keyword\">const</span> cynlmm<span class=\"token double-colon punctuation\">::</span>LmmAsset<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span>std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">move</span><span class=\"token punctuation\">(</span>loaded<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    <span class=\"token keyword\">auto</span> created <span class=\"token operator\">=</span> cynlmm<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">CpuLmmSession</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">create</span><span class=\"token punctuation\">(</span>asset<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L10\" data-line=\"10\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>created<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> created<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L11\" data-line=\"11\">    <span class=\"token keyword\">auto</span> session <span class=\"token operator\">=</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">move</span><span class=\"token punctuation\">(</span>created<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L12\" data-line=\"12\">    <span class=\"token keyword\">auto</span> added <span class=\"token operator\">=</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">addCharacter</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">{</span><span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.0f</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L13\" data-line=\"13\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>added<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> added<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L14\" data-line=\"14\">    <span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> id <span class=\"token operator\">=</span> added<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L15\" data-line=\"15\">    <span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">setDesiredMotion</span><span class=\"token punctuation\">(</span>id<span class=\"token punctuation\">,</span> <span class=\"token punctuation\">{</span><span class=\"token punctuation\">{</span><span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.0f</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L16\" data-line=\"16\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>status<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> status<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L17\" data-line=\"17\">    <span class=\"token keyword\">return</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">update</span><span class=\"token punctuation\">(</span><span class=\"token number\">1.0f</span> <span class=\"token operator\">/</span> <span class=\"token number\">60.0f</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L18\" data-line=\"18\"><span class=\"token punctuation\">}</span></span></code></pre></div><p><code>CpuSessionDesc</code> defaults to 64 characters and a Projector search interval of 10 ticks. Searches are staggered across characters. Abrupt input changes can force a search when <code>forceSearchOnInputChange</code> is enabled. Check every returned <code>Status</code> or <code>Result</code> before using its output.</p>\n<h2 id=\"poses\">Update and read poses<a class=\"heading-anchor\" href=\"#/en/cpu-runtime/poses\" aria-label=\"Link to Update and read poses\">#</a></h2><p><code>setDesiredMotion(id, motion)</code> takes a world-space planar velocity and facing yaw; the input persists. <code>update(dt)</code> accumulates time and performs fixed 60 Hz ticks, preserving the remainder. <code>tick()</code> advances exactly one tick.</p>\n<p>Each tick runs Stepper, spring controller, scheduled Projector searches, Decompressor, inertialization, root motion, forward kinematics and foot locking. <code>pose(id)</code> returns a <code>CharacterPoseView</code> with local/world transforms, contacts, locked-foot flags and root velocity. Its spans refer to session-owned storage; consume or copy them before mutating or destroying the session.</p>\n<p><code>writeWorldMatrices(id, out3x4)</code> writes 21 row-major 3×4 world matrices: provide space for <code>kBoneCount * 12</code> floats. Apply your renderer&#39;s skinning conventions and inverse-bind transforms as needed; these are world matrices, not a complete renderer.</p>\n<h2 id=\"controls\">Public controls<a class=\"heading-anchor\" href=\"#/en/cpu-runtime/controls\" aria-label=\"Link to Public controls\">#</a></h2><table>\n<thead>\n<tr>\n<th>API / setting</th>\n<th>Purpose</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>resetCharacter(id, position, yaw)</code></td>\n<td>Teleport and initialize an idle state.</td>\n</tr>\n<tr>\n<td><code>requestSearch(id)</code></td>\n<td>Request a Projector search on the next tick.</td>\n</tr>\n<tr>\n<td><code>setTrajectoryOverride(id, optionalQuery)</code></td>\n<td>Bypass predicted trajectory with a root-space query; clear with <code>std::nullopt</code>.</td>\n</tr>\n<tr>\n<td><code>RootMode::AnimationDriven</code></td>\n<td>Use animation root motion.</td>\n</tr>\n<tr>\n<td><code>RootMode::SimulationAdjusted</code></td>\n<td>Pull root motion towards the spring simulation; default.</td>\n</tr>\n<tr>\n<td><code>state(id)</code> / <code>rawPose(id)</code></td>\n<td>Inspect normalized motion state and undecorated Decompressor output.</td>\n</tr>\n<tr>\n<td><code>simulation(id)</code> / <code>stats()</code></td>\n<td>Inspect controller state and tick/search counts.</td>\n</tr>\n</tbody></table>\n<p>Valid character IDs come from <code>addCharacter</code>; do not pass arbitrary IDs to pose/state accessors. <code>maxCharacters</code> is the capacity chosen at creation.</p>\n<h2 id=\"host\">Host services and parity<a class=\"heading-anchor\" href=\"#/en/cpu-runtime/host\" aria-label=\"Link to Host services and parity\">#</a></h2><p>Batched inference and per-character processing use <code>cynnl::parallelFor</code>. Install a host <code>IParallelExecutor</code> through <code>cynnl::setParallelExecutor</code>, or use CyNNL&#39;s pool. <code>cynnl::setHostAllocator</code> provides the allocation integration. A session is not thread-safe; separate sessions may run on different threads with appropriate host synchronization.</p>\n<p><code>gpuParityMode=true</code> selects the GPU-style arithmetic: exponential pose-space inertialization, no foot locking and no forced searches. Pair it with <code>CpuPrecisionMode::Fp16Emulated</code> for <a href=\"#/en/gpu-runtime/parity\">GPU comparisons</a>; it is not the normal CPU gameplay mode.</p>\n",
+      "text": "Create a session # Include cynlmm/core/cpu_session.hpp and link cynlmm::core . The following function creates one character and advances it once. In an application, retain the asset, session and character ID, then set the desired motion and update every frame. cpp Copy # include \"cynlmm/core/cpu_session.hpp\" # include <memory> # include <utility> cynlmm :: Status firstTick ( const char * filename ) { auto loaded = cynlmm :: loadAsset ( filename ) ; if ( ! loaded . ok ( ) ) return loaded . status ( ) ; auto asset = std :: make_shared < const cynlmm :: LmmAsset > ( std :: move ( loaded . value ( ) ) ) ; auto created = cynlmm :: CpuLmmSession :: create ( asset ) ; if ( ! created . ok ( ) ) return created . status ( ) ; auto session = std :: move ( created . value ( ) ) ; auto added = session . addCharacter ( { 0 , 0 , 0 } , 0.0f ) ; if ( ! added . ok ( ) ) return added . status ( ) ; const auto id = added . value ( ) ; auto status = session . setDesiredMotion ( id , { { 0 , 0 , 1 } , 0.0f } ) ; if ( ! status . ok ( ) ) return status ; return session . update ( 1.0f / 60.0f ) ; } CpuSessionDesc defaults to 64 characters and a Projector search interval of 10 ticks. Searches are staggered across characters. Abrupt input changes can force a search when forceSearchOnInputChange is enabled. Check every returned Status or Result before using its output. Update and read poses # setDesiredMotion(id, motion) takes a world-space planar velocity and facing yaw; the input persists. update(dt) accumulates time and performs fixed 60 Hz ticks, preserving the remainder. tick() advances exactly one tick. Each tick runs Stepper, spring controller, scheduled Projector searches, Decompressor, inertialization, root motion, forward kinematics and foot locking. pose(id) returns a CharacterPoseView with local/world transforms, contacts, locked-foot flags and root velocity. Its spans refer to session-owned storage; consume or copy them before mutating or destroying the session. writeWorldMatrices(id, out3x4) writes 21 row-major 3×4 world matrices: provide space for kBoneCount * 12 floats. Apply your renderer's skinning conventions and inverse-bind transforms as needed; these are world matrices, not a complete renderer. Public controls # API / setting Purpose resetCharacter(id, position, yaw) Teleport and initialize an idle state. requestSearch(id) Request a Projector search on the next tick. setTrajectoryOverride(id, optionalQuery) Bypass predicted trajectory with a root-space query; clear with std::nullopt . RootMode::AnimationDriven Use animation root motion. RootMode::SimulationAdjusted Pull root motion towards the spring simulation; default. state(id) / rawPose(id) Inspect normalized motion state and undecorated Decompressor output. simulation(id) / stats() Inspect controller state and tick/search counts. Valid character IDs come from addCharacter ; do not pass arbitrary IDs to pose/state accessors. maxCharacters is the capacity chosen at creation. Host services and parity # Batched inference and per-character processing use cynnl::parallelFor . Install a host IParallelExecutor through cynnl::setParallelExecutor , or use CyNNL's pool. cynnl::setHostAllocator provides the allocation integration. A session is not thread-safe; separate sessions may run on different threads with appropriate host synchronization. gpuParityMode=true selects the GPU-style arithmetic: exponential pose-space inertialization, no foot locking and no forced searches. Pair it with CpuPrecisionMode::Fp16Emulated for GPU comparisons ; it is not the normal CPU gameplay mode. #include \"cynlmm/core/cpu_session.hpp\" #include <memory> #include <utility> cynlmm::Status firstTick(const char* filename) { auto loaded = cynlmm::loadAsset(filename); if (!loaded.ok()) return loaded.status(); auto asset = std::make_shared<const cynlmm::LmmAsset>(std::move(loaded.value())); auto created = cynlmm::CpuLmmSession::create(asset); if (!created.ok()) return created.status(); auto session = std::move(created.value()); auto added = session.addCharacter({0, 0, 0}, 0.0f); if (!added.ok()) return added.status(); const auto id = added.value(); auto status = session.setDesiredMotion(id, {{0, 0, 1}, 0.0f}); if (!status.ok()) return status; return session.update(1.0f / 60.0f); }",
+      "headings": [
+        {
+          "id": "create",
+          "text": "Create a session",
+          "level": 2
+        },
+        {
+          "id": "poses",
+          "text": "Update and read poses",
+          "level": 2
+        },
+        {
+          "id": "controls",
+          "text": "Public controls",
+          "level": 2
+        },
+        {
+          "id": "host",
+          "text": "Host services and parity",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+        "L11",
+        "L12",
+        "L13",
+        "L14",
+        "L15",
+        "L16",
+        "L17",
+        "L18"
+      ],
+      "searchSections": [
+        {
+          "anchor": "create",
+          "start": 19,
+          "end": 1365
+        },
+        {
+          "anchor": "poses",
+          "start": 1390,
+          "end": 2229
+        },
+        {
+          "anchor": "controls",
+          "start": 2248,
+          "end": 2977
+        },
+        {
+          "anchor": "host",
+          "start": 3005,
+          "end": 3583
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "#include \"cynlmm/core/cpu_session.hpp\"\n#include <memory>\n#include <utility>\n\ncynlmm::Status firstTick(const char* filename) {\n    auto loaded = cynlmm::loadAsset(filename);\n    if (!loaded.ok()) return loaded.status();\n    auto asset = std::make_shared<const cynlmm::LmmAsset>(std::move(loaded.value()));\n    auto created = cynlmm::CpuLmmSession::create(asset);\n    if (!created.ok()) return created.status();\n    auto session = std::move(created.value());\n    auto added = session.addCharacter({0, 0, 0}, 0.0f);\n    if (!added.ok()) return added.status();\n    const auto id = added.value();\n    auto status = session.setDesiredMotion(id, {{0, 0, 1}, 0.0f});\n    if (!status.ok()) return status;\n    return session.update(1.0f / 60.0f);\n}",
+      "assets": [],
+      "links": [
+        "#/en/gpu-runtime/parity"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "data-format",
+      "title": "Coordinates and asset format",
+      "description": "Understand the skeleton, feature vectors, binary sections and validation.",
+      "section": "Reference",
+      "parent": "overview",
+      "order": 5,
+      "revision": "1",
+      "previous": "gpu-runtime",
+      "next": "performance",
+      "locale": "en",
+      "html": "<h2 id=\"coordinates\">Coordinates and skeleton<a class=\"heading-anchor\" href=\"#/en/data-format/coordinates\" aria-label=\"Link to Coordinates and skeleton\">#</a></h2><p>Use metres and seconds, a right-handed coordinate system, +Y up, +Z forward and +X towards the character&#39;s left. Convert centimetres or Z-up coordinates at the host boundary. Quaternions are active rotations stored as <code>(w, x, y, z)</code>. Simulation ticks run at 60 Hz.</p>\n<p>The neutral skeleton contains 21 bones. Bone 0 is the ground-level, yaw-only simulation root; bone 1 is Hips. Bones 2–4 are Spine, Spine1 and Head. Bones 5–12 are left/right Shoulder, Arm, ForeArm and Hand; bones 13–20 are left/right UpLeg, Leg, Foot and Toe.</p>\n<h2 id=\"vectors\">Features, state and pose<a class=\"heading-anchor\" href=\"#/en/data-format/vectors\" aria-label=\"Link to Features, state and pose\">#</a></h2><p>The 27 matching features are expressed in the current root frame and normalized by group:</p>\n<table>\n<thead>\n<tr>\n<th>Range</th>\n<th>Content</th>\n<th>Matching weight</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>[0,6)</code></td>\n<td>Left/right foot positions</td>\n<td>0.75</td>\n</tr>\n<tr>\n<td><code>[6,12)</code></td>\n<td>Foot velocities</td>\n<td>1.0</td>\n</tr>\n<tr>\n<td><code>[12,15)</code></td>\n<td>Hip velocity</td>\n<td>1.0</td>\n</tr>\n<tr>\n<td><code>[15,21)</code></td>\n<td>Future root x/z positions at +12, +24 and +36 frames</td>\n<td>1.0</td>\n</tr>\n<tr>\n<td><code>[21,27)</code></td>\n<td>Future x/z facing directions at those frames</td>\n<td>1.5</td>\n</tr>\n</tbody></table>\n<p>The normalized motion state is 59 floats: 27 features plus 32 latent values. The decoded pose contains 128 floats:</p>\n<table>\n<thead>\n<tr>\n<th>Range</th>\n<th>Content</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>[0,120)</code></td>\n<td>Local rotations for bones 1–20, continuous 6D representation with two columns and Gram–Schmidt reconstruction.</td>\n</tr>\n<tr>\n<td><code>[120,123)</code></td>\n<td>Local hip position.</td>\n</tr>\n<tr>\n<td><code>[123,126)</code></td>\n<td>Root x/z velocity and angular velocity about +Y.</td>\n</tr>\n<tr>\n<td><code>[126,128)</code></td>\n<td>Left/right foot-contact probabilities.</td>\n</tr>\n</tbody></table>\n<p>This training/output vector differs from the GPU&#39;s 96-float <code>GpuAgentPose</code>, which contains decoded quaternions. Do not interchange their strides.</p>\n<h2 id=\"container\">Binary container<a class=\"heading-anchor\" href=\"#/en/data-format/container\" aria-label=\"Link to Binary container\">#</a></h2><p><code>.cynlmm</code> is little-endian, format version 1. Sections are 64-byte aligned. The 64-byte header contains magic <code>CYNLMM\\0\\n</code> in an eight-byte field, format version, flags, section count, header size, total size, payload CRC32, header CRC32 and reserved bytes. The section table starts at offset 64, with 32 bytes per entry: tag, flags, 64-bit offset/size, CRC32 and reserved field.</p>\n<table>\n<thead>\n<tr>\n<th>Section</th>\n<th>Contents</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>SKEL</code></td>\n<td>Bone names, parents and rest offsets.</td>\n</tr>\n<tr>\n<td><code>FEAT</code></td>\n<td>Layout constants, tick rate and matching weights.</td>\n</tr>\n<tr>\n<td><code>NORM</code></td>\n<td>Feature, latent, pose and delta normalization.</td>\n</tr>\n<tr>\n<td><code>NDEC</code></td>\n<td>CyNNL Decompressor network with EMA weights.</td>\n</tr>\n<tr>\n<td><code>NSTP</code></td>\n<td>Stepper network.</td>\n</tr>\n<tr>\n<td><code>NPRJ</code></td>\n<td>Projector network.</td>\n</tr>\n<tr>\n<td><code>INFO</code></td>\n<td>UTF-8 <code>key=value</code> bake information and metrics.</td>\n</tr>\n</tbody></table>\n<p>CRC32 protects the header, payload and sections against accidental corruption; it is not an authenticity signature. <code>loadAsset</code> checks the format/size (maximum 256 MiB), checksums, network dimensions and normalization consistency. Handle <code>ChecksumMismatch</code>, <code>InvalidFormat</code> and other returned statuses in the host.</p>\n<h2 id=\"api\">Public serialization API<a class=\"heading-anchor\" href=\"#/en/data-format/api\" aria-label=\"Link to Public serialization API\">#</a></h2><p>Include <code>cynlmm/core/asset.hpp</code>. <code>loadAsset(path)</code> and <code>deserializeAsset(bytes)</code> return <code>Result&lt;LmmAsset&gt;</code>. <code>saveAsset(asset, path)</code> returns <code>Status</code> and writes through a temporary file before renaming. <code>serializeAsset(asset)</code> returns a byte vector result. Call <code>LmmAsset::validate()</code> when constructing or modifying an asset in memory.</p>\n<p>The INFO <code>source</code> field can record BVH input names. Choose portable demonstration filenames for assets that you distribute.</p>\n",
+      "text": "Coordinates and skeleton # Use metres and seconds, a right-handed coordinate system, +Y up, +Z forward and +X towards the character's left. Convert centimetres or Z-up coordinates at the host boundary. Quaternions are active rotations stored as (w, x, y, z) . Simulation ticks run at 60 Hz. The neutral skeleton contains 21 bones. Bone 0 is the ground-level, yaw-only simulation root; bone 1 is Hips. Bones 2–4 are Spine, Spine1 and Head. Bones 5–12 are left/right Shoulder, Arm, ForeArm and Hand; bones 13–20 are left/right UpLeg, Leg, Foot and Toe. Features, state and pose # The 27 matching features are expressed in the current root frame and normalized by group: Range Content Matching weight [0,6) Left/right foot positions 0.75 [6,12) Foot velocities 1.0 [12,15) Hip velocity 1.0 [15,21) Future root x/z positions at +12, +24 and +36 frames 1.0 [21,27) Future x/z facing directions at those frames 1.5 The normalized motion state is 59 floats: 27 features plus 32 latent values. The decoded pose contains 128 floats: Range Content [0,120) Local rotations for bones 1–20, continuous 6D representation with two columns and Gram–Schmidt reconstruction. [120,123) Local hip position. [123,126) Root x/z velocity and angular velocity about +Y. [126,128) Left/right foot-contact probabilities. This training/output vector differs from the GPU's 96-float GpuAgentPose , which contains decoded quaternions. Do not interchange their strides. Binary container # .cynlmm is little-endian, format version 1. Sections are 64-byte aligned. The 64-byte header contains magic CYNLMM\\0\\n in an eight-byte field, format version, flags, section count, header size, total size, payload CRC32, header CRC32 and reserved bytes. The section table starts at offset 64, with 32 bytes per entry: tag, flags, 64-bit offset/size, CRC32 and reserved field. Section Contents SKEL Bone names, parents and rest offsets. FEAT Layout constants, tick rate and matching weights. NORM Feature, latent, pose and delta normalization. NDEC CyNNL Decompressor network with EMA weights. NSTP Stepper network. NPRJ Projector network. INFO UTF-8 key=value bake information and metrics. CRC32 protects the header, payload and sections against accidental corruption; it is not an authenticity signature. loadAsset checks the format/size (maximum 256 MiB), checksums, network dimensions and normalization consistency. Handle ChecksumMismatch , InvalidFormat and other returned statuses in the host. Public serialization API # Include cynlmm/core/asset.hpp . loadAsset(path) and deserializeAsset(bytes) return Result<LmmAsset> . saveAsset(asset, path) returns Status and writes through a temporary file before renaming. serializeAsset(asset) returns a byte vector result. Call LmmAsset::validate() when constructing or modifying an asset in memory. The INFO source field can record BVH input names. Choose portable demonstration filenames for assets that you distribute.",
+      "headings": [
+        {
+          "id": "coordinates",
+          "text": "Coordinates and skeleton",
+          "level": 2
+        },
+        {
+          "id": "vectors",
+          "text": "Features, state and pose",
+          "level": 2
+        },
+        {
+          "id": "container",
+          "text": "Binary container",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "Public serialization API",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "coordinates",
+          "start": 27,
+          "end": 550
+        },
+        {
+          "anchor": "vectors",
+          "start": 578,
+          "end": 1439
+        },
+        {
+          "anchor": "container",
+          "start": 1459,
+          "end": 2458
+        },
+        {
+          "anchor": "api",
+          "start": 2486,
+          "end": 2929
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "gpu-runtime",
+      "title": "Vulkan crowd runtime",
+      "description": "Record crowd animation on the host device and consume GPU pose buffers.",
+      "section": "Runtime",
+      "parent": "cpu-runtime",
+      "order": 4,
+      "revision": "1",
+      "previous": "cpu-runtime",
+      "next": "data-format",
+      "locale": "en",
+      "html": "<h2 id=\"setup\">Host-owned Vulkan<a class=\"heading-anchor\" href=\"#/en/gpu-runtime/setup\" aria-label=\"Link to Host-owned Vulkan\">#</a></h2><p>Include <code>cynlmm/vk/vk_session.hpp</code> and link <code>cynlmm::vk</code>. Build with <code>CYNLMM_ENABLE_VULKAN=ON</code>, a Vulkan SDK and Slang. CyNLMM does not create an application device. Wrap the host&#39;s device with CyNNL&#39;s <code>VkContext::create(ExternalVkContext{...})</code> and keep the context, device, queue and command pool alive while they are used.</p>\n<p>The main creation signature is:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token keyword\">static</span> Result<span class=\"token operator\">&lt;</span>VkLmmSession<span class=\"token operator\">></span> <span class=\"token function\">create</span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">    <span class=\"token keyword\">const</span> cynnl<span class=\"token double-colon punctuation\">::</span>vk<span class=\"token double-colon punctuation\">::</span>VkContext<span class=\"token operator\">&amp;</span> ctx<span class=\"token punctuation\">,</span> VkQueue queue<span class=\"token punctuation\">,</span> VkCommandPool pool<span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\">    std<span class=\"token double-colon punctuation\">::</span>shared_ptr<span class=\"token operator\">&lt;</span><span class=\"token keyword\">const</span> LmmAsset<span class=\"token operator\">></span> asset<span class=\"token punctuation\">,</span> <span class=\"token keyword\">const</span> VkSessionDesc<span class=\"token operator\">&amp;</span> desc <span class=\"token operator\">=</span> <span class=\"token punctuation\">{</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>Creation uploads network weights synchronously. Check the returned result, then call <code>addAgent(position, yaw)</code> for each agent and retain the returned IDs. <code>VkSessionDesc::maxAgents</code> defaults to 10,000. Use valid returned IDs for <code>setDesiredMotion</code> and check its status.</p>\n<h2 id=\"recording\">Record a frame<a class=\"heading-anchor\" href=\"#/en/gpu-runtime/recording\" aria-label=\"Link to Record a frame\">#</a></h2><p><code>recordTick(cmd)</code> records one fixed 60 Hz tick into the supplied command buffer. The host manages recording, submission, synchronization and resource lifetime. Accumulate frame time in your host and record the required number of ticks; do not make animation speed depend on rendering frame rate.</p>\n<p>The sequence is Stepper → <code>lmm_integrate</code> → scheduled Projector → Decompressor → <code>lmm_finalize</code>. Finalization handles transitions, exponential pose-space inertialization, 6D rotation decoding, root motion, forward kinematics and optional world matrices. The GPU path does not run the CPU foot-locking solver.</p>\n<p>Pending host data, including desired motion and newly added agents, are written using <code>vkCmdUpdateBuffer</code> at the next tick. Host setters can be used while earlier ticks are in flight, but the session itself is not thread-safe. Do not concurrently record or mutate one session from multiple host threads.</p>\n<h2 id=\"buffers\">Output buffers<a class=\"heading-anchor\" href=\"#/en/gpu-runtime/buffers\" aria-label=\"Link to Output buffers\">#</a></h2><table>\n<thead>\n<tr>\n<th>Accessor</th>\n<th>Layout / role</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>posesBuffer()</code></td>\n<td>One <code>GpuAgentPose</code> per agent: 96 floats, including root, hips, contacts, velocities and 21 local quaternions.</td>\n</tr>\n<tr>\n<td><code>worldMatricesBuffer()</code></td>\n<td><code>[agentCount][21][12]</code> floats, row-major 3×4 world matrices when enabled.</td>\n</tr>\n<tr>\n<td><code>deviceBytes()</code></td>\n<td>Device memory attributed to the session.</td>\n</tr>\n<tr>\n<td><code>inferBackend()</code></td>\n<td>Selected CyNNL inference backend.</td>\n</tr>\n</tbody></table>\n<p>Use the matrix buffer in the host&#39;s skinning pipeline. <code>recordTick</code> ends with a compute/transfer/host visibility barrier; add synchronization appropriate to your own rendering stages and queue transfers. <code>recordReadback</code> copies pose output to a <code>TRANSFER_DST</code> slice. Synchronous <code>tick</code>, <code>readPoses</code>, <code>readWorldMatrices</code> and <code>readStates</code> are convenient for tools and diagnostics, but waiting for GPU readback every frame defeats an asynchronous rendering workflow.</p>\n<h2 id=\"parity\">Backend, startup and parity<a class=\"heading-anchor\" href=\"#/en/gpu-runtime/parity\" aria-label=\"Link to Backend, startup and parity\">#</a></h2><p>CyNNL selects among its available CoopMat, CoopVec and FP16 paths. Device capability and driver support determine the usable backend; Vulkan version alone is not sufficient. Supply a persistent <code>VkPipelineCache</code> through <code>VkSessionDesc::pipelineCache</code> or the external context to reuse pipeline compilation work. Initial compilation of <code>balanced</code> CoopMat networks took 130–160 seconds in the recorded setup; later session creation was under one second.</p>\n<p>For numerical comparison, create a CPU session with <code>gpuParityMode=true</code> and <code>CpuPrecisionMode::Fp16Emulated</code>, matching the GPU session settings. Normal CPU mode includes different transition and foot-lock behavior. See <a href=\"#/en/performance/gpu\">performance</a> for the recorded comparison scope.</p>\n",
+      "text": "Host-owned Vulkan # Include cynlmm/vk/vk_session.hpp and link cynlmm::vk . Build with CYNLMM_ENABLE_VULKAN=ON , a Vulkan SDK and Slang. CyNLMM does not create an application device. Wrap the host's device with CyNNL's VkContext::create(ExternalVkContext{...}) and keep the context, device, queue and command pool alive while they are used. The main creation signature is: cpp Copy static Result < VkLmmSession > create ( const cynnl :: vk :: VkContext & ctx , VkQueue queue , VkCommandPool pool , std :: shared_ptr < const LmmAsset > asset , const VkSessionDesc & desc = { } ) ; Creation uploads network weights synchronously. Check the returned result, then call addAgent(position, yaw) for each agent and retain the returned IDs. VkSessionDesc::maxAgents defaults to 10,000. Use valid returned IDs for setDesiredMotion and check its status. Record a frame # recordTick(cmd) records one fixed 60 Hz tick into the supplied command buffer. The host manages recording, submission, synchronization and resource lifetime. Accumulate frame time in your host and record the required number of ticks; do not make animation speed depend on rendering frame rate. The sequence is Stepper → lmm_integrate → scheduled Projector → Decompressor → lmm_finalize . Finalization handles transitions, exponential pose-space inertialization, 6D rotation decoding, root motion, forward kinematics and optional world matrices. The GPU path does not run the CPU foot-locking solver. Pending host data, including desired motion and newly added agents, are written using vkCmdUpdateBuffer at the next tick. Host setters can be used while earlier ticks are in flight, but the session itself is not thread-safe. Do not concurrently record or mutate one session from multiple host threads. Output buffers # Accessor Layout / role posesBuffer() One GpuAgentPose per agent: 96 floats, including root, hips, contacts, velocities and 21 local quaternions. worldMatricesBuffer() [agentCount][21][12] floats, row-major 3×4 world matrices when enabled. deviceBytes() Device memory attributed to the session. inferBackend() Selected CyNNL inference backend. Use the matrix buffer in the host's skinning pipeline. recordTick ends with a compute/transfer/host visibility barrier; add synchronization appropriate to your own rendering stages and queue transfers. recordReadback copies pose output to a TRANSFER_DST slice. Synchronous tick , readPoses , readWorldMatrices and readStates are convenient for tools and diagnostics, but waiting for GPU readback every frame defeats an asynchronous rendering workflow. Backend, startup and parity # CyNNL selects among its available CoopMat, CoopVec and FP16 paths. Device capability and driver support determine the usable backend; Vulkan version alone is not sufficient. Supply a persistent VkPipelineCache through VkSessionDesc::pipelineCache or the external context to reuse pipeline compilation work. Initial compilation of balanced CoopMat networks took 130–160 seconds in the recorded setup; later session creation was under one second. For numerical comparison, create a CPU session with gpuParityMode=true and CpuPrecisionMode::Fp16Emulated , matching the GPU session settings. Normal CPU mode includes different transition and foot-lock behavior. See performance for the recorded comparison scope. static Result<VkLmmSession> create( const cynnl::vk::VkContext& ctx, VkQueue queue, VkCommandPool pool, std::shared_ptr<const LmmAsset> asset, const VkSessionDesc& desc = {});",
+      "headings": [
+        {
+          "id": "setup",
+          "text": "Host-owned Vulkan",
+          "level": 2
+        },
+        {
+          "id": "recording",
+          "text": "Record a frame",
+          "level": 2
+        },
+        {
+          "id": "buffers",
+          "text": "Output buffers",
+          "level": 2
+        },
+        {
+          "id": "parity",
+          "text": "Backend, startup and parity",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "setup",
+          "start": 20,
+          "end": 842
+        },
+        {
+          "anchor": "recording",
+          "start": 860,
+          "end": 1761
+        },
+        {
+          "anchor": "buffers",
+          "start": 1779,
+          "end": 2573
+        },
+        {
+          "anchor": "parity",
+          "start": 2604,
+          "end": 3312
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "static Result<VkLmmSession> create(\n    const cynnl::vk::VkContext& ctx, VkQueue queue, VkCommandPool pool,\n    std::shared_ptr<const LmmAsset> asset, const VkSessionDesc& desc = {});",
+      "assets": [],
+      "links": [
+        "#/en/performance/gpu"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "overview",
+      "title": "CyNLMM",
+      "description": "Engine-independent learned motion matching for character locomotion.",
+      "section": "Guides",
+      "order": 0,
+      "revision": "1",
+      "next": "quickstart",
+      "locale": "en",
+      "html": "<h2 id=\"purpose\">What CyNLMM does<a class=\"heading-anchor\" href=\"#/en/overview/purpose\" aria-label=\"Link to What CyNLMM does\">#</a></h2><p>CyNLMM 0.1.0 is a C++20 library for real-time character locomotion using Learned Motion Matching. It uses CyNNL 0.4.0 for neural inference and training. The CPU runtime needs no Vulkan; the optional crowd runtime records compute work into the host application&#39;s Vulkan command buffer.</p>\n<p>An offline bake turns a motion bank into a <code>.cynlmm</code> asset. Three networks replace the resident motion bank and nearest-neighbour search at runtime:</p>\n<table>\n<thead>\n<tr>\n<th>Network</th>\n<th>Input → output</th>\n<th>Purpose</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Projector</td>\n<td>27 → 59 floats</td>\n<td>Map a motion query to a motion state.</td>\n</tr>\n<tr>\n<td>Stepper</td>\n<td>59 → 59 floats</td>\n<td>Predict the normalized state delta for the next tick.</td>\n</tr>\n<tr>\n<td>Decompressor</td>\n<td>59 → 128 floats</td>\n<td>Decode the state into a pose, root velocity and foot contacts.</td>\n</tr>\n</tbody></table>\n<p>The state combines 27 matching features and a 32-dimensional latent. A Compressor is used during training only and is not included in the runtime asset.</p>\n<figure class=\"diagram\"><svg role=\"img\" aria-label=\"From motion bank to runtime\" aria-describedby=\"diagram-description-overview-0\" viewBox=\"0 0 890 100\" width=\"890\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"arrow-overview-0\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0 10 5 0 10Z\" style=\"fill:var(--accent,#278169);stroke:none\"/></marker></defs><path d=\"M210 31L220 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M430 31L440 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M650 31L660 31\" marker-end=\"url(#arrow-overview-0)\"/><rect x=\"0\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"105\" y=\"35\">Motion bank</tspan></text><rect x=\"220\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"325\" y=\"35\">Offline bake</tspan></text><rect x=\"440\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"545\" y=\"35\">.cynlmm asset</tspan></text><rect x=\"660\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"765\" y=\"35\">CPU or Vulkan session</tspan></text></svg><figcaption>From motion bank to runtime</figcaption><details class=\"diagram-description\" id=\"diagram-description-overview-0\"><summary>Read the diagram explanation</summary><p>Bake once, then use the same trained asset in a CPU or Vulkan session.</p><p>Elements: Motion bank · Offline bake · .cynlmm asset · CPU or Vulkan session</p><ol><li>Motion bank → Offline bake</li><li>Offline bake → .cynlmm asset</li><li>.cynlmm asset → CPU or Vulkan session</li></ol></details></figure><h2 id=\"workflows\">Choose a workflow<a class=\"heading-anchor\" href=\"#/en/overview/workflows\" aria-label=\"Link to Choose a workflow\">#</a></h2><ul>\n<li><a href=\"#/en/quickstart\">Build and bake a first asset</a>.</li>\n<li><a href=\"#/en/baking\">Import BVH clips and choose training settings</a>.</li>\n<li><a href=\"#/en/cpu-runtime\">Animate gameplay characters on CPU</a>.</li>\n<li><a href=\"#/en/gpu-runtime\">Drive a crowd on the host&#39;s Vulkan device</a>.</li>\n<li><a href=\"#/en/data-format\">Understand coordinates, features and the asset format</a>.</li>\n<li><a href=\"#/en/performance\">Compare performance and export a scenario</a>.</li>\n<li><a href=\"#/en/troubleshooting\">Diagnose common integration problems</a>.</li>\n</ul>\n<p>The CPU session includes inertialization and two-bone foot locking. The GPU path uses exponential pose-space inertialization and does not provide the CPU foot-locking solver.</p>\n<h2 id=\"references\">Distribution and references<a class=\"heading-anchor\" href=\"#/en/overview/references\" aria-label=\"Link to Distribution and references\">#</a></h2><p>This is the 0.1.0 source distribution. Build the library and command-line tools for your host; no graphical application or prebuilt binary package is supplied here. CyNLMM uses the <a href=\"https://github.com/MrMybal/CyNLMM/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener noreferrer\">MIT license</a>. Preserve the licenses of CyNNL and other components used in your build.</p>\n<p>The algorithm is based on Holden, Kanoun, Perepichka and Popa, <em>Learned Motion Matching</em>, SIGGRAPH 2020. Source, version notes and issue tracking are available in the <a href=\"https://github.com/MrMybal/CyNLMM\" target=\"_blank\" rel=\"noopener noreferrer\">CyNLMM repository</a>. Performance figures describe a particular procedural dataset and measurement setup, rather than a guarantee for other motion banks or hardware.</p>\n",
+      "text": "What CyNLMM does # CyNLMM 0.1.0 is a C++20 library for real-time character locomotion using Learned Motion Matching. It uses CyNNL 0.4.0 for neural inference and training. The CPU runtime needs no Vulkan; the optional crowd runtime records compute work into the host application's Vulkan command buffer. An offline bake turns a motion bank into a .cynlmm asset. Three networks replace the resident motion bank and nearest-neighbour search at runtime: Network Input → output Purpose Projector 27 → 59 floats Map a motion query to a motion state. Stepper 59 → 59 floats Predict the normalized state delta for the next tick. Decompressor 59 → 128 floats Decode the state into a pose, root velocity and foot contacts. The state combines 27 matching features and a 32-dimensional latent. A Compressor is used during training only and is not included in the runtime asset. Motion bank Offline bake .cynlmm asset CPU or Vulkan session From motion bank to runtime Read the diagram explanation Bake once, then use the same trained asset in a CPU or Vulkan session. Elements: Motion bank · Offline bake · .cynlmm asset · CPU or Vulkan session Motion bank → Offline bake Offline bake → .cynlmm asset .cynlmm asset → CPU or Vulkan session Choose a workflow # Build and bake a first asset . Import BVH clips and choose training settings . Animate gameplay characters on CPU . Drive a crowd on the host's Vulkan device . Understand coordinates, features and the asset format . Compare performance and export a scenario . Diagnose common integration problems . The CPU session includes inertialization and two-bone foot locking. The GPU path uses exponential pose-space inertialization and does not provide the CPU foot-locking solver. Distribution and references # This is the 0.1.0 source distribution. Build the library and command-line tools for your host; no graphical application or prebuilt binary package is supplied here. CyNLMM uses the MIT license . Preserve the licenses of CyNNL and other components used in your build. The algorithm is based on Holden, Kanoun, Perepichka and Popa, Learned Motion Matching , SIGGRAPH 2020. Source, version notes and issue tracking are available in the CyNLMM repository . Performance figures describe a particular procedural dataset and measurement setup, rather than a guarantee for other motion banks or hardware.",
+      "headings": [
+        {
+          "id": "purpose",
+          "text": "What CyNLMM does",
+          "level": 2
+        },
+        {
+          "id": "workflows",
+          "text": "Choose a workflow",
+          "level": 2
+        },
+        {
+          "id": "references",
+          "text": "Distribution and references",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "purpose",
+          "start": 19,
+          "end": 1226
+        },
+        {
+          "anchor": "workflows",
+          "start": 1247,
+          "end": 1720
+        },
+        {
+          "anchor": "references",
+          "start": 1751,
+          "end": 2347
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/quickstart",
+        "#/en/baking",
+        "#/en/cpu-runtime",
+        "#/en/gpu-runtime",
+        "#/en/data-format",
+        "#/en/performance",
+        "#/en/troubleshooting",
+        "https://github.com/MrMybal/CyNLMM/blob/main/LICENSE",
+        "https://github.com/MrMybal/CyNLMM"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "performance",
+      "title": "Performance and scenario exports",
+      "description": "Interpret the example measurements and reproduce them with cynlmm-bench.",
+      "section": "Reference",
+      "parent": "overview",
+      "order": 6,
+      "revision": "1",
+      "previous": "data-format",
+      "next": "troubleshooting",
+      "locale": "en",
+      "html": "<h2 id=\"scope\">Measurement scope<a class=\"heading-anchor\" href=\"#/en/performance/scope\" aria-label=\"Link to Measurement scope\">#</a></h2><p>The recorded example measurements use the procedural bank, Windows 10, an RTX 3090, an AMD Radeon(TM) Graphics integrated GPU, a 24-thread CPU and MSVC 17.10 in Release. The scenario and bake preset affect both quality and timing. These figures are reference measurements, not universal performance targets.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cynlmm-bench <span class=\"token parameter variable\">--help</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cynlmm-bench <span class=\"token parameter variable\">--quick</span> <span class=\"token parameter variable\">--asset</span> locomotion.cynlmm</span><span class=\"code-line\" id=\"L3\" data-line=\"3\">cynlmm-bench <span class=\"token parameter variable\">--asset</span> locomotion.cynlmm <span class=\"token parameter variable\">--device</span> NVIDIA <span class=\"token parameter variable\">--agents</span> <span class=\"token number\">1000</span> <span class=\"token parameter variable\">--agents</span> <span class=\"token number\">10000</span> <span class=\"token parameter variable\">--csv</span> results.csv --export-obj scenario.obj --export-csv scenario.csv</span></code></pre></div><p><code>--device</code> and <code>--agents</code> can be repeated. By default the Vulkan build measures available NVIDIA, AMD and Intel devices. <code>--quick</code> selects the short run. Keep timing comparisons at the same search interval and distinguish a search alone from a complete animation tick.</p>\n<h2 id=\"memory\">Memory and reconstruction<a class=\"heading-anchor\" href=\"#/en/performance/memory\" aria-label=\"Link to Memory and reconstruction\">#</a></h2><table>\n<thead>\n<tr>\n<th>Asset</th>\n<th>Recorded bake</th>\n<th>Reconstruction</th>\n<th>After Projector</th>\n<th>Asset size</th>\n<th>Classic motion matching</th>\n<th>Ratio</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>tiny</code></td>\n<td>CPU 36 s / GPU 32 s</td>\n<td>0.46° / 0.65 cm</td>\n<td>3.2° / 3.1 cm</td>\n<td>152.8 KiB</td>\n<td>4,236 KiB</td>\n<td>27.7×</td>\n</tr>\n<tr>\n<td><code>balanced</code></td>\n<td>GPU 467 s</td>\n<td>0.16° / 0.23 cm</td>\n<td>1.9° / 2.2 cm</td>\n<td>525.1 KiB</td>\n<td>6,695 KiB</td>\n<td>12.8×</td>\n</tr>\n</tbody></table>\n<p>Classic matching counts the raw bank, features and KNN AABB structure. The tiny bank has 6,059 frames (101 s), with 3,491 + 745 KiB; balanced has 9,576 frames (160 s), with 5,517 + 1,177 KiB. Fixed-size networks can save more memory as the bank grows. GPU baking still includes CPU autoencoder and rollout stages.</p>\n<h2 id=\"cpu\">CPU latency<a class=\"heading-anchor\" href=\"#/en/performance/cpu\" aria-label=\"Link to CPU latency\">#</a></h2><p>Single-thread search latency, in microseconds per query:</p>\n<table>\n<thead>\n<tr>\n<th>Method</th>\n<th>tiny</th>\n<th>balanced</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Exact AABB KNN</td>\n<td>8.6</td>\n<td>13.7</td>\n</tr>\n<tr>\n<td>Brute-force KNN</td>\n<td>47.7</td>\n<td>79.6</td>\n</tr>\n<tr>\n<td>Projector</td>\n<td>5.0</td>\n<td>23.5</td>\n</tr>\n<tr>\n<td>Projector + Decompressor</td>\n<td>11.8</td>\n<td>53.2</td>\n</tr>\n</tbody></table>\n<p>Full <code>CpuLmmSession</code> ticks, search interval 10, 24 CPU threads:</p>\n<table>\n<thead>\n<tr>\n<th>Characters</th>\n<th>tiny µs/tick</th>\n<th>tiny µs/character</th>\n<th>balanced µs/tick</th>\n<th>balanced µs/character</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>1</td>\n<td>15</td>\n<td>15</td>\n<td>52</td>\n<td>52</td>\n</tr>\n<tr>\n<td>16</td>\n<td>190–200</td>\n<td>12</td>\n<td>400</td>\n<td>25</td>\n</tr>\n<tr>\n<td>64</td>\n<td>270–290</td>\n<td>4.3–4.6</td>\n<td>700</td>\n<td>11</td>\n</tr>\n</tbody></table>\n<p>The full tick includes inference, controller, transition, forward kinematics and foot locking. The benchmark&#39;s KNN search column includes only the search, without pose retrieval, transitions or IK. The main advantage in this example is memory reduction with comparable latency, not a speedup for every configuration.</p>\n<h2 id=\"gpu\">GPU crowd latency<a class=\"heading-anchor\" href=\"#/en/performance/gpu\" aria-label=\"Link to GPU crowd latency\">#</a></h2><p>Recorded <code>VkLmmSession</code> ticks include forward kinematics and world matrices, with a search interval of 10 and CoopMat inference:</p>\n<table>\n<thead>\n<tr>\n<th>Device</th>\n<th>Agents</th>\n<th>tiny GPU ms/tick</th>\n<th>tiny wall ms</th>\n<th>balanced GPU ms/tick</th>\n<th>VRAM</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>RTX 3090</td>\n<td>1,000</td>\n<td>0.37</td>\n<td>0.45</td>\n<td>0.96</td>\n<td>3.6 MiB</td>\n</tr>\n<tr>\n<td>RTX 3090</td>\n<td>10,000</td>\n<td>0.55</td>\n<td>0.65</td>\n<td>1.16</td>\n<td>36.5 MiB</td>\n</tr>\n<tr>\n<td>AMD Radeon(TM) Graphics</td>\n<td>1,000</td>\n<td>3.1</td>\n<td>3.2</td>\n<td>4.5</td>\n<td>3.6 MiB</td>\n</tr>\n<tr>\n<td>AMD Radeon(TM) Graphics</td>\n<td>10,000</td>\n<td>28.8</td>\n<td>29</td>\n<td>43.1</td>\n<td>36.5 MiB</td>\n</tr>\n</tbody></table>\n<p>GPU time comes from timestamps between ticks in the same command buffer. Wall time includes synchronous submission and waiting. The recorded CPU/GPU parity comparison after 120 ticks had root difference below 0.1 cm and mean bone rotation difference below 0.015°, using the CPU parity configuration. First pipeline compilation is excluded from steady-state tick timings; <a href=\"#/en/gpu-runtime/parity\">cache pipelines</a> to reduce repeated startup work.</p>\n<h2 id=\"exports\">Scenario exports<a class=\"heading-anchor\" href=\"#/en/performance/exports\" aria-label=\"Link to Scenario exports\">#</a></h2><p><code>--export-obj</code> exports the walk → turn → run → stop scenario as skeleton polylines, sampled every six frames. <code>--export-csv</code> records root position, yaw, velocity, hip height, contacts and foot locks per tick. <code>--csv</code> writes benchmark measurements as <code>section,name,value,unit</code>. Open the OBJ in a compatible 3D tool and the CSV in your analysis tool; these exports are not a built-in character renderer.</p>\n",
+      "text": "Measurement scope # The recorded example measurements use the procedural bank, Windows 10, an RTX 3090, an AMD Radeon(TM) Graphics integrated GPU, a 24-thread CPU and MSVC 17.10 in Release. The scenario and bake preset affect both quality and timing. These figures are reference measurements, not universal performance targets. sh Copy cynlmm-bench --help cynlmm-bench --quick --asset locomotion.cynlmm cynlmm-bench --asset locomotion.cynlmm --device NVIDIA --agents 1000 --agents 10000 --csv results.csv --export-obj scenario.obj --export-csv scenario.csv --device and --agents can be repeated. By default the Vulkan build measures available NVIDIA, AMD and Intel devices. --quick selects the short run. Keep timing comparisons at the same search interval and distinguish a search alone from a complete animation tick. Memory and reconstruction # Asset Recorded bake Reconstruction After Projector Asset size Classic motion matching Ratio tiny CPU 36 s / GPU 32 s 0.46° / 0.65 cm 3.2° / 3.1 cm 152.8 KiB 4,236 KiB 27.7× balanced GPU 467 s 0.16° / 0.23 cm 1.9° / 2.2 cm 525.1 KiB 6,695 KiB 12.8× Classic matching counts the raw bank, features and KNN AABB structure. The tiny bank has 6,059 frames (101 s), with 3,491 + 745 KiB; balanced has 9,576 frames (160 s), with 5,517 + 1,177 KiB. Fixed-size networks can save more memory as the bank grows. GPU baking still includes CPU autoencoder and rollout stages. CPU latency # Single-thread search latency, in microseconds per query: Method tiny balanced Exact AABB KNN 8.6 13.7 Brute-force KNN 47.7 79.6 Projector 5.0 23.5 Projector + Decompressor 11.8 53.2 Full CpuLmmSession ticks, search interval 10, 24 CPU threads: Characters tiny µs/tick tiny µs/character balanced µs/tick balanced µs/character 1 15 15 52 52 16 190–200 12 400 25 64 270–290 4.3–4.6 700 11 The full tick includes inference, controller, transition, forward kinematics and foot locking. The benchmark's KNN search column includes only the search, without pose retrieval, transitions or IK. The main advantage in this example is memory reduction with comparable latency, not a speedup for every configuration. GPU crowd latency # Recorded VkLmmSession ticks include forward kinematics and world matrices, with a search interval of 10 and CoopMat inference: Device Agents tiny GPU ms/tick tiny wall ms balanced GPU ms/tick VRAM RTX 3090 1,000 0.37 0.45 0.96 3.6 MiB RTX 3090 10,000 0.55 0.65 1.16 36.5 MiB AMD Radeon(TM) Graphics 1,000 3.1 3.2 4.5 3.6 MiB AMD Radeon(TM) Graphics 10,000 28.8 29 43.1 36.5 MiB GPU time comes from timestamps between ticks in the same command buffer. Wall time includes synchronous submission and waiting. The recorded CPU/GPU parity comparison after 120 ticks had root difference below 0.1 cm and mean bone rotation difference below 0.015°, using the CPU parity configuration. First pipeline compilation is excluded from steady-state tick timings; cache pipelines to reduce repeated startup work. Scenario exports # --export-obj exports the walk → turn → run → stop scenario as skeleton polylines, sampled every six frames. --export-csv records root position, yaw, velocity, hip height, contacts and foot locks per tick. --csv writes benchmark measurements as section,name,value,unit . Open the OBJ in a compatible 3D tool and the CSV in your analysis tool; these exports are not a built-in character renderer. cynlmm-bench --help cynlmm-bench --quick --asset locomotion.cynlmm cynlmm-bench --asset locomotion.cynlmm --device NVIDIA --agents 1000 --agents 10000 --csv results.csv --export-obj scenario.obj --export-csv scenario.csv",
+      "headings": [
+        {
+          "id": "scope",
+          "text": "Measurement scope",
+          "level": 2
+        },
+        {
+          "id": "memory",
+          "text": "Memory and reconstruction",
+          "level": 2
+        },
+        {
+          "id": "cpu",
+          "text": "CPU latency",
+          "level": 2
+        },
+        {
+          "id": "gpu",
+          "text": "GPU crowd latency",
+          "level": 2
+        },
+        {
+          "id": "exports",
+          "text": "Scenario exports",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "scope",
+          "start": 20,
+          "end": 819
+        },
+        {
+          "anchor": "memory",
+          "start": 848,
+          "end": 1409
+        },
+        {
+          "anchor": "cpu",
+          "start": 1424,
+          "end": 2126
+        },
+        {
+          "anchor": "gpu",
+          "start": 2147,
+          "end": 2944
+        },
+        {
+          "anchor": "exports",
+          "start": 2964,
+          "end": 3358
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "cynlmm-bench --help\ncynlmm-bench --quick --asset locomotion.cynlmm\ncynlmm-bench --asset locomotion.cynlmm --device NVIDIA --agents 1000 --agents 10000 --csv results.csv --export-obj scenario.obj --export-csv scenario.csv",
+      "assets": [],
+      "links": [
+        "#/en/gpu-runtime/parity"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "quickstart",
+      "title": "Build and first asset",
+      "description": "Compile the CPU tools and bake a procedural locomotion asset.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 1,
+      "revision": "1",
+      "previous": "overview",
+      "next": "baking",
+      "locale": "en",
+      "html": "<h2 id=\"requirements\">Requirements<a class=\"heading-anchor\" href=\"#/en/quickstart/requirements\" aria-label=\"Link to Requirements\">#</a></h2><p>Use a C++20 compiler and CMake 3.23+ for explicit configure commands. The supplied version-6 CMake presets require CMake 3.25+. Existing build guidance targets MSVC 17.10+, GCC 12+ or Clang 16+. Obtain CyNNL 0.4.0 and keep it unmodified, normally as a sibling <code>../CyNNL</code> checkout. Vulkan and Slang are optional for a CPU-only build.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNNL.git</span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNLMM.git</span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token builtin class-name\">cd</span> CyNLMM</span></code></pre></div><p>Select a CyNNL revision whose project version is 0.4.0; its current branch can evolve independently. For a different location, pass <code>-DCYNNL_DIR=/path/to/CyNNL</code> during configuration.</p>\n<h2 id=\"build\">Build the CPU tools<a class=\"heading-anchor\" href=\"#/en/quickstart/build\" aria-label=\"Link to Build the CPU tools\">#</a></h2><p>Run the following from a compiler-enabled shell. Ninja must be available for these presets; on Windows, use an x64 Visual Studio developer shell.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">--preset</span> cpu-release</span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> <span class=\"token parameter variable\">--preset</span> cpu-release</span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\">ctest <span class=\"token parameter variable\">--preset</span> cpu-release</span></code></pre></div><p>The executables are written under <code>build/cpu-release/</code>. The explicit equivalent, without presets, is:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build-cpu <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYNLMM_ENABLE_VULKAN</span><span class=\"token operator\">=</span>OFF</span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build-cpu <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\">ctest --test-dir build-cpu --output-on-failure</span></code></pre></div><p>For a Vulkan build use <code>vk-release</code> instead, with a Vulkan SDK 1.3+ and <code>slangc</code> available through CyNNL&#39;s tool discovery. The other build presets are <code>cpu-debug</code> and <code>vk-debug</code>; test presets are supplied for the release configurations.</p>\n<h2 id=\"first-asset\">Bake and inspect<a class=\"heading-anchor\" href=\"#/en/quickstart/first-asset\" aria-label=\"Link to Bake and inspect\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-4-L1\" data-line=\"1\">./build/cpu-release/cynlmm-bake <span class=\"token parameter variable\">--preset</span> tiny <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--out</span> locomotion.cynlmm</span><span class=\"code-line\" id=\"code-4-L2\" data-line=\"2\">./build/cpu-release/cynlmm-bench <span class=\"token parameter variable\">--quick</span> <span class=\"token parameter variable\">--asset</span> locomotion.cynlmm</span></code></pre></div><p>On Windows the executable names end in <code>.exe</code>. The first command trains on the included procedural bank and writes an asset. It prints its size, memory ratio, reconstruction errors and bake duration. The second runs the short benchmark against that asset. It does not create a graphical viewport. Next, <a href=\"#/en/cpu-runtime/create\">load the asset in a CPU session</a>.</p>\n<h2 id=\"cmake\">CMake integration<a class=\"heading-anchor\" href=\"#/en/quickstart/cmake\" aria-label=\"Link to CMake integration\">#</a></h2><p>The public targets are <code>cynlmm::core</code>, <code>cynlmm::bake</code> and, when enabled, <code>cynlmm::vk</code>. Add CyNLMM as a subdirectory and link only the targets required by your application:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"code-5-L1\" data-line=\"1\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNLMM_ENABLE_VULKAN <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-5-L2\" data-line=\"2\"><span class=\"token keyword\">add_subdirectory</span><span class=\"token punctuation\">(</span>external/CyNLMM<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-5-L3\" data-line=\"3\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">cynlmm::core</span><span class=\"token punctuation\">)</span></span></code></pre></div><p><code>CYNNL_DIR</code> selects a source tree. Alternatively, <code>CYNLMM_USE_INSTALLED_CYNNL=ON</code> uses <code>find_package(CyNNL 0.4 CONFIG)</code>. Installation/export rules for CyNLMM are generated only when consuming installed, imported CyNNL targets, to avoid exporting targets owned by a sibling source build.</p>\n<table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Default</th>\n<th>Effect</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CYNLMM_ENABLE_VULKAN</code></td>\n<td>ON</td>\n<td>Vulkan runtime and GPU baking stages.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_EMBED_SPIRV</code></td>\n<td>ON</td>\n<td>Embed kernel binaries; otherwise supply a <code>SpirvLibrary</code>.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_BUILD_TOOLS</code></td>\n<td>Top-level build</td>\n<td>Build <code>cynlmm-bake</code>.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_BUILD_TESTS</code></td>\n<td>Top-level build</td>\n<td>Build CPU tests and optional Vulkan tests.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_BUILD_BENCHMARKS</code></td>\n<td>Top-level build</td>\n<td>Build <code>cynlmm-bench</code>.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_WARNINGS_AS_ERRORS</code></td>\n<td>OFF</td>\n<td>Treat compiler warnings as errors.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_INSTALL</code></td>\n<td>Top-level build</td>\n<td>Enable eligible installation/export rules.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_USE_INSTALLED_CYNNL</code></td>\n<td>OFF</td>\n<td>Use an installed CyNNL package.</td>\n</tr>\n</tbody></table>\n",
+      "text": "Requirements # Use a C++20 compiler and CMake 3.23+ for explicit configure commands. The supplied version-6 CMake presets require CMake 3.25+. Existing build guidance targets MSVC 17.10+, GCC 12+ or Clang 16+. Obtain CyNNL 0.4.0 and keep it unmodified, normally as a sibling ../CyNNL checkout. Vulkan and Slang are optional for a CPU-only build. sh Copy git clone https://github.com/MrMybal/CyNNL.git git clone https://github.com/MrMybal/CyNLMM.git cd CyNLMM Select a CyNNL revision whose project version is 0.4.0; its current branch can evolve independently. For a different location, pass -DCYNNL_DIR=/path/to/CyNNL during configuration. Build the CPU tools # Run the following from a compiler-enabled shell. Ninja must be available for these presets; on Windows, use an x64 Visual Studio developer shell. sh Copy cmake --preset cpu-release cmake --build --preset cpu-release ctest --preset cpu-release The executables are written under build/cpu-release/ . The explicit equivalent, without presets, is: sh Copy cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYNLMM_ENABLE_VULKAN = OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure For a Vulkan build use vk-release instead, with a Vulkan SDK 1.3+ and slangc available through CyNNL's tool discovery. The other build presets are cpu-debug and vk-debug ; test presets are supplied for the release configurations. Bake and inspect # sh Copy ./build/cpu-release/cynlmm-bake --preset tiny --backend cpu --out locomotion.cynlmm ./build/cpu-release/cynlmm-bench --quick --asset locomotion.cynlmm On Windows the executable names end in .exe . The first command trains on the included procedural bank and writes an asset. It prints its size, memory ratio, reconstruction errors and bake duration. The second runs the short benchmark against that asset. It does not create a graphical viewport. Next, load the asset in a CPU session . CMake integration # The public targets are cynlmm::core , cynlmm::bake and, when enabled, cynlmm::vk . Add CyNLMM as a subdirectory and link only the targets required by your application: cmake Copy set ( CYNLMM_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE ) add_subdirectory ( external/CyNLMM ) target_link_libraries ( my_app PRIVATE cynlmm::core ) CYNNL_DIR selects a source tree. Alternatively, CYNLMM_USE_INSTALLED_CYNNL=ON uses find_package(CyNNL 0.4 CONFIG) . Installation/export rules for CyNLMM are generated only when consuming installed, imported CyNNL targets, to avoid exporting targets owned by a sibling source build. Option Default Effect CYNLMM_ENABLE_VULKAN ON Vulkan runtime and GPU baking stages. CYNLMM_EMBED_SPIRV ON Embed kernel binaries; otherwise supply a SpirvLibrary . CYNLMM_BUILD_TOOLS Top-level build Build cynlmm-bake . CYNLMM_BUILD_TESTS Top-level build Build CPU tests and optional Vulkan tests. CYNLMM_BUILD_BENCHMARKS Top-level build Build cynlmm-bench . CYNLMM_WARNINGS_AS_ERRORS OFF Treat compiler warnings as errors. CYNLMM_INSTALL Top-level build Enable eligible installation/export rules. CYNLMM_USE_INSTALLED_CYNNL OFF Use an installed CyNNL package. git clone https://github.com/MrMybal/CyNNL.git git clone https://github.com/MrMybal/CyNLMM.git cd CyNLMM cmake --preset cpu-release cmake --build --preset cpu-release ctest --preset cpu-release cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNLMM_ENABLE_VULKAN=OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure ./build/cpu-release/cynlmm-bake --preset tiny --backend cpu --out locomotion.cynlmm ./build/cpu-release/cynlmm-bench --quick --asset locomotion.cynlmm set(CYNLMM_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE) add_subdirectory(external/CyNLMM) target_link_libraries(my_app PRIVATE cynlmm::core)",
+      "headings": [
+        {
+          "id": "requirements",
+          "text": "Requirements",
+          "level": 2
+        },
+        {
+          "id": "build",
+          "text": "Build the CPU tools",
+          "level": 2
+        },
+        {
+          "id": "first-asset",
+          "text": "Bake and inspect",
+          "level": 2
+        },
+        {
+          "id": "cmake",
+          "text": "CMake integration",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3",
+        "code-4-L1",
+        "code-4-L2",
+        "code-5-L1",
+        "code-5-L2",
+        "code-5-L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "requirements",
+          "start": 15,
+          "end": 639
+        },
+        {
+          "anchor": "build",
+          "start": 662,
+          "end": 1416
+        },
+        {
+          "anchor": "first-asset",
+          "start": 1436,
+          "end": 1930
+        },
+        {
+          "anchor": "cmake",
+          "start": 1951,
+          "end": 3114
+        }
+      ],
+      "languages": [
+        "bash",
+        "cmake"
+      ],
+      "code": "git clone https://github.com/MrMybal/CyNNL.git\ngit clone https://github.com/MrMybal/CyNLMM.git\ncd CyNLMM\ncmake --preset cpu-release\ncmake --build --preset cpu-release\nctest --preset cpu-release\ncmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNLMM_ENABLE_VULKAN=OFF\ncmake --build build-cpu --parallel\nctest --test-dir build-cpu --output-on-failure\n./build/cpu-release/cynlmm-bake --preset tiny --backend cpu --out locomotion.cynlmm\n./build/cpu-release/cynlmm-bench --quick --asset locomotion.cynlmm\nset(CYNLMM_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE)\nadd_subdirectory(external/CyNLMM)\ntarget_link_libraries(my_app PRIVATE cynlmm::core)",
+      "assets": [],
+      "links": [
+        "#/en/cpu-runtime/create"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Troubleshooting",
+      "description": "Resolve missing dependencies, invalid assets, coordinate problems and GPU startup delays.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 7,
+      "revision": "1",
+      "previous": "performance",
+      "next": "",
+      "locale": "en",
+      "html": "<h2 id=\"dependency\">CMake cannot find CyNNL<a class=\"heading-anchor\" href=\"#/en/troubleshooting/dependency\" aria-label=\"Link to CMake cannot find CyNNL\">#</a></h2><p>Check that <code>CYNNL_DIR</code> points to the unmodified CyNNL 0.4.0 source root and contains <code>include/cynnl/core/executor.hpp</code>. With <code>CYNLMM_USE_INSTALLED_CYNNL=ON</code>, provide the installed package through <code>CMAKE_PREFIX_PATH</code> instead. For Vulkan, the dependency must expose both <code>cynnl::core</code> and <code>cynnl::vk</code>.</p>\n<p>If the preset schema is rejected, use CMake 3.25+ or the explicit <a href=\"#/en/quickstart/build\">configure command</a>. If compiler discovery fails on Windows, run from an x64 developer shell. To work without GPU tools, set <code>CYNLMM_ENABLE_VULKAN=OFF</code>.</p>\n<h2 id=\"asset\">The asset cannot be loaded<a class=\"heading-anchor\" href=\"#/en/troubleshooting/asset\" aria-label=\"Link to The asset cannot be loaded\">#</a></h2><p>Check the <code>Result</code> and report its status message to the user. Confirm that the file is a <code>.cynlmm</code> asset with format version 1, not a <code>.cynnl</code> network. A checksum mismatch indicates damaged or inconsistent bytes: copy or bake the asset again rather than bypassing validation. A valid load must also pass network-shape and normalization checks.</p>\n<h2 id=\"coordinates\">The character moves in the wrong direction or scale<a class=\"heading-anchor\" href=\"#/en/troubleshooting/coordinates\" aria-label=\"Link to The character moves in the wrong direction or scale\">#</a></h2><p>Check metres, +Y up, +Z forward, quaternion order <code>(w,x,y,z)</code> and the host&#39;s world/local transforms. <code>DesiredMotion</code> uses world-space planar velocity. BVH import uses <code>--bvh-scale</code> and <code>--bvh-zup</code>; apply conversion once, not again to already-converted motion. Follow the <a href=\"#/en/data-format/coordinates\">coordinate reference</a>.</p>\n<p>If motion speed changes with render rate, use CPU <code>update(dt)</code> or accumulate fixed 60 Hz ticks for Vulkan. Read the pose after updating. Keep session IDs valid and avoid using stale spans after another update.</p>\n<h2 id=\"gpu\">GPU startup is slow or unavailable<a class=\"heading-anchor\" href=\"#/en/troubleshooting/gpu\" aria-label=\"Link to GPU startup is slow or unavailable\">#</a></h2><p>First pipeline creation can be much slower than steady-state animation. Reuse a persistent <code>VkPipelineCache</code> and compare subsequent creation times. Check actual device capabilities and the selected inference backend rather than relying solely on the reported Vulkan version. Review returned statuses from creation and recorded operations. A CPU-only build cannot satisfy <code>--backend gpu</code>.</p>\n<p>For pose differences, match CPU parity mode and FP16 emulation to the GPU configuration. Normal CPU mode includes foot locking and different transitions; a direct comparison with that mode is not a GPU parity test.</p>\n<h2 id=\"help\">Further help<a class=\"heading-anchor\" href=\"#/en/troubleshooting/help\" aria-label=\"Link to Further help\">#</a></h2><p>Consult the <a href=\"https://github.com/MrMybal/CyNLMM/blob/main/VERSION.md\" target=\"_blank\" rel=\"noopener noreferrer\">version notes</a> and <a href=\"https://github.com/MrMybal/CyNLMM/issues\" target=\"_blank\" rel=\"noopener noreferrer\">issue tracker</a>. Include the CyNLMM/CyNNL versions, relevant build options, backend, a small reproducible motion sample and the returned error. Use demonstration data and portable filenames when sharing an example.</p>\n",
+      "text": "CMake cannot find CyNNL # Check that CYNNL_DIR points to the unmodified CyNNL 0.4.0 source root and contains include/cynnl/core/executor.hpp . With CYNLMM_USE_INSTALLED_CYNNL=ON , provide the installed package through CMAKE_PREFIX_PATH instead. For Vulkan, the dependency must expose both cynnl::core and cynnl::vk . If the preset schema is rejected, use CMake 3.25+ or the explicit configure command . If compiler discovery fails on Windows, run from an x64 developer shell. To work without GPU tools, set CYNLMM_ENABLE_VULKAN=OFF . The asset cannot be loaded # Check the Result and report its status message to the user. Confirm that the file is a .cynlmm asset with format version 1, not a .cynnl network. A checksum mismatch indicates damaged or inconsistent bytes: copy or bake the asset again rather than bypassing validation. A valid load must also pass network-shape and normalization checks. The character moves in the wrong direction or scale # Check metres, +Y up, +Z forward, quaternion order (w,x,y,z) and the host's world/local transforms. DesiredMotion uses world-space planar velocity. BVH import uses --bvh-scale and --bvh-zup ; apply conversion once, not again to already-converted motion. Follow the coordinate reference . If motion speed changes with render rate, use CPU update(dt) or accumulate fixed 60 Hz ticks for Vulkan. Read the pose after updating. Keep session IDs valid and avoid using stale spans after another update. GPU startup is slow or unavailable # First pipeline creation can be much slower than steady-state animation. Reuse a persistent VkPipelineCache and compare subsequent creation times. Check actual device capabilities and the selected inference backend rather than relying solely on the reported Vulkan version. Review returned statuses from creation and recorded operations. A CPU-only build cannot satisfy --backend gpu . For pose differences, match CPU parity mode and FP16 emulation to the GPU configuration. Normal CPU mode includes foot locking and different transitions; a direct comparison with that mode is not a GPU parity test. Further help # Consult the version notes and issue tracker . Include the CyNLMM/CyNNL versions, relevant build options, backend, a small reproducible motion sample and the returned error. Use demonstration data and portable filenames when sharing an example.",
+      "headings": [
+        {
+          "id": "dependency",
+          "text": "CMake cannot find CyNNL",
+          "level": 2
+        },
+        {
+          "id": "asset",
+          "text": "The asset cannot be loaded",
+          "level": 2
+        },
+        {
+          "id": "coordinates",
+          "text": "The character moves in the wrong direction or scale",
+          "level": 2
+        },
+        {
+          "id": "gpu",
+          "text": "GPU startup is slow or unavailable",
+          "level": 2
+        },
+        {
+          "id": "help",
+          "text": "Further help",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "dependency",
+          "start": 26,
+          "end": 533
+        },
+        {
+          "anchor": "asset",
+          "start": 563,
+          "end": 900
+        },
+        {
+          "anchor": "coordinates",
+          "start": 955,
+          "end": 1449
+        },
+        {
+          "anchor": "gpu",
+          "start": 1487,
+          "end": 2086
+        },
+        {
+          "anchor": "help",
+          "start": 2102,
+          "end": 2345
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/quickstart/build",
+        "#/en/data-format/coordinates",
+        "https://github.com/MrMybal/CyNLMM/blob/main/VERSION.md",
+        "https://github.com/MrMybal/CyNLMM/issues"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "baking",
+      "title": "Créer un asset depuis une banque",
+      "description": "Importer des animations BVH, choisir un preset et entraîner les réseaux runtime.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 2,
+      "sourceRevision": "1",
+      "previous": "quickstart",
+      "next": "cpu-runtime",
+      "locale": "fr",
+      "html": "<h2 id=\"input\">Banque procédurale ou BVH<a class=\"heading-anchor\" href=\"#/fr/baking/input\" aria-label=\"Lien vers Banque procédurale ou BVH\">#</a></h2><p>Sans <code>--bvh</code>, <code>cynlmm-bake</code> utilise sa banque procédurale de locomotion à 21 os : marche, jog, course, virages, déplacements latéraux, arrêts et segment aléatoire. Les clips BVH importés sont ajoutés à cette banque, sauf si <code>--no-procedural</code> est fourni.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cynlmm-bake <span class=\"token parameter variable\">--preset</span> tiny <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--bvh</span> walk.bvh <span class=\"token parameter variable\">--bvh</span> run.bvh --bvh-scale <span class=\"token number\">0.01</span> <span class=\"token parameter variable\">--out</span> mocap.cynlmm</span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cynlmm-bake <span class=\"token parameter variable\">--preset</span> balanced <span class=\"token parameter variable\">--backend</span> auto <span class=\"token parameter variable\">--bvh</span> walk.bvh --no-procedural <span class=\"token parameter variable\">--out</span> locomotion.cynlmm</span></code></pre></div><p>Utiliser <code>--bvh-scale</code> pour convertir les unités sources en mètres (défaut 0.01) et <code>--bvh-zup</code> pour une entrée Z-up. Le reciblage associe les alias d&#39;os courants, dont les préfixes <code>mixamorig:</code>, au squelette neutre. Les articulations intermédiaires sont repliées dans l&#39;enfant mappé. Examiner le résultat sur vos clips ; la correspondance des noms ne suffit pas à établir la qualité de l&#39;animation.</p>\n<h2 id=\"options\">Options de ligne de commande<a class=\"heading-anchor\" href=\"#/fr/baking/options\" aria-label=\"Lien vers Options de ligne de commande\">#</a></h2><table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Signification</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>--preset tiny|balanced</code></td>\n<td>Taille des réseaux et budget d&#39;entraînement ; défaut <code>balanced</code>.</td>\n</tr>\n<tr>\n<td><code>--backend auto|gpu|cpu</code></td>\n<td>Backend des étapes supervisées ; défaut <code>auto</code>.</td>\n</tr>\n<tr>\n<td><code>--device name</code></td>\n<td>Filtre partiel sur le nom du device Vulkan.</td>\n</tr>\n<tr>\n<td><code>--bvh file</code></td>\n<td>Fichier BVH ; répéter pour plusieurs clips.</td>\n</tr>\n<tr>\n<td><code>--bvh-scale value</code></td>\n<td>Conversion des unités sources en mètres.</td>\n</tr>\n<tr>\n<td><code>--bvh-zup</code></td>\n<td>Convertir une entrée Z-up.</td>\n</tr>\n<tr>\n<td><code>--no-procedural</code></td>\n<td>N&#39;utiliser que les BVH importés ; nécessite au moins un clip.</td>\n</tr>\n<tr>\n<td><code>--seed value</code></td>\n<td>Graine d&#39;entraînement ; défaut 1234.</td>\n</tr>\n<tr>\n<td><code>--threads count</code></td>\n<td>Nombre de threads CPU ; 0 signifie tous.</td>\n</tr>\n<tr>\n<td><code>--out file</code></td>\n<td>Asset produit ; défaut <code>locomotion.cynlmm</code>.</td>\n</tr>\n<tr>\n<td><code>--quiet</code></td>\n<td>Masquer la progression de l&#39;entraînement.</td>\n</tr>\n<tr>\n<td><code>--help</code></td>\n<td>Afficher l&#39;aide et la version.</td>\n</tr>\n</tbody></table>\n<p>Une demande explicite <code>gpu</code> nécessite la compilation Vulkan et un device compatible. <code>auto</code> choisit un GPU s&#39;il est disponible. Cela ne déplace pas toutes les étapes d&#39;entraînement sur GPU.</p>\n<h2 id=\"training\">Étapes d&#39;entraînement<a class=\"heading-anchor\" href=\"#/fr/baking/training\" aria-label=\"Lien vers Étapes d&#39;entraînement\">#</a></h2><p>Le bake utilise des activations SiLU, Adam, des poids EMA et un learning rate décroissant. <code>BakeConfig::fromPreset</code> fournit la configuration du preset ; ses champs publics permettent aux appelants C++ d&#39;ajuster les itérations, formes de réseaux et poids de pertes.</p>\n<ol>\n<li>Entraîner conjointement Compressor et Decompressor comme autoencodeur, avec pertes de pose, vitesse, régularisation du latent et lissage temporel. Intégrer la normalisation du latent dans le Decompressor, puis effectuer un affinage supervisé.</li>\n<li>Pré-entraîner le Stepper sur les deltas à un pas, puis entraîner les rollouts BPTT avec états initiaux bruités et états issus de l&#39;avance libre.</li>\n<li>Entraîner le Projector sur des correspondances KNN exactes à partir de requêtes exactes, bruitées et de trajectoires mélangées.</li>\n<li>Évaluer la reconstruction, la dérive des rollouts et la mémoire, puis enregistrer les réseaux runtime et normalisations.</li>\n</ol>\n<p>Le bake GPU accélère l&#39;affinage supervisé du Decompressor, le pré-entraînement du Stepper et le Projector via CyNNL. L&#39;autoencodeur et les rollouts BPTT restent sur CPU car ils nécessitent les gradients d&#39;entrée. Ces étapes peuvent dominer la durée totale de <code>balanced</code>.</p>\n<table>\n<thead>\n<tr>\n<th>Preset</th>\n<th>Formes des réseaux runtime</th>\n<th>Paramètres runtime</th>\n<th>Taille d&#39;asset indicative</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>tiny</code></td>\n<td>Tous les réseaux 64 × 2 couches cachées</td>\n<td>37 942</td>\n<td>Environ 153 Kio</td>\n</tr>\n<tr>\n<td><code>balanced</code></td>\n<td>Decompressor/Projector 128 × 3, Stepper 128 × 2</td>\n<td>133 238</td>\n<td>Environ 525 Kio</td>\n</tr>\n</tbody></table>\n<p>Ces tailles concernent la banque d&#39;exemple fournie. Utiliser la taille sérialisée et les évaluations réelles de votre asset. Livrer le fichier <code>.cynlmm</code> avec votre application ; le Compressor d&#39;entraînement et la banque de mouvements ne sont pas nécessaires aux sessions runtime.</p>\n<h2 id=\"api\">Points d&#39;entrée C++<a class=\"heading-anchor\" href=\"#/fr/baking/api\" aria-label=\"Lien vers Points d&#39;entrée C++\">#</a></h2><p>Inclure <code>cynlmm/bake/baker.hpp</code> et lier <code>cynlmm::bake</code>. <code>bake(database, config, source)</code> reçoit une <code>MocapDatabase</code> préparée ; <code>bakeProcedural(config)</code> crée la banque intégrée. Les deux renvoient <code>Result&lt;BakeOutput&gt;</code>. Vérifier <code>ok()</code> avant <code>value()</code>, puis utiliser <code>saveAsset(output.asset, path)</code> et vérifier le <code>Status</code> renvoyé.</p>\n",
+      "text": "Banque procédurale ou BVH # Sans --bvh , cynlmm-bake utilise sa banque procédurale de locomotion à 21 os : marche, jog, course, virages, déplacements latéraux, arrêts et segment aléatoire. Les clips BVH importés sont ajoutés à cette banque, sauf si --no-procedural est fourni. sh Copier cynlmm-bake --preset tiny --backend cpu --bvh walk.bvh --bvh run.bvh --bvh-scale 0.01 --out mocap.cynlmm cynlmm-bake --preset balanced --backend auto --bvh walk.bvh --no-procedural --out locomotion.cynlmm Utiliser --bvh-scale pour convertir les unités sources en mètres (défaut 0.01) et --bvh-zup pour une entrée Z-up. Le reciblage associe les alias d'os courants, dont les préfixes mixamorig: , au squelette neutre. Les articulations intermédiaires sont repliées dans l'enfant mappé. Examiner le résultat sur vos clips ; la correspondance des noms ne suffit pas à établir la qualité de l'animation. Options de ligne de commande # Option Signification --preset tiny|balanced Taille des réseaux et budget d'entraînement ; défaut balanced . --backend auto|gpu|cpu Backend des étapes supervisées ; défaut auto . --device name Filtre partiel sur le nom du device Vulkan. --bvh file Fichier BVH ; répéter pour plusieurs clips. --bvh-scale value Conversion des unités sources en mètres. --bvh-zup Convertir une entrée Z-up. --no-procedural N'utiliser que les BVH importés ; nécessite au moins un clip. --seed value Graine d'entraînement ; défaut 1234. --threads count Nombre de threads CPU ; 0 signifie tous. --out file Asset produit ; défaut locomotion.cynlmm . --quiet Masquer la progression de l'entraînement. --help Afficher l'aide et la version. Une demande explicite gpu nécessite la compilation Vulkan et un device compatible. auto choisit un GPU s'il est disponible. Cela ne déplace pas toutes les étapes d'entraînement sur GPU. Étapes d'entraînement # Le bake utilise des activations SiLU, Adam, des poids EMA et un learning rate décroissant. BakeConfig::fromPreset fournit la configuration du preset ; ses champs publics permettent aux appelants C++ d'ajuster les itérations, formes de réseaux et poids de pertes. Entraîner conjointement Compressor et Decompressor comme autoencodeur, avec pertes de pose, vitesse, régularisation du latent et lissage temporel. Intégrer la normalisation du latent dans le Decompressor, puis effectuer un affinage supervisé. Pré-entraîner le Stepper sur les deltas à un pas, puis entraîner les rollouts BPTT avec états initiaux bruités et états issus de l'avance libre. Entraîner le Projector sur des correspondances KNN exactes à partir de requêtes exactes, bruitées et de trajectoires mélangées. Évaluer la reconstruction, la dérive des rollouts et la mémoire, puis enregistrer les réseaux runtime et normalisations. Le bake GPU accélère l'affinage supervisé du Decompressor, le pré-entraînement du Stepper et le Projector via CyNNL. L'autoencodeur et les rollouts BPTT restent sur CPU car ils nécessitent les gradients d'entrée. Ces étapes peuvent dominer la durée totale de balanced . Preset Formes des réseaux runtime Paramètres runtime Taille d'asset indicative tiny Tous les réseaux 64 × 2 couches cachées 37 942 Environ 153 Kio balanced Decompressor/Projector 128 × 3, Stepper 128 × 2 133 238 Environ 525 Kio Ces tailles concernent la banque d'exemple fournie. Utiliser la taille sérialisée et les évaluations réelles de votre asset. Livrer le fichier .cynlmm avec votre application ; le Compressor d'entraînement et la banque de mouvements ne sont pas nécessaires aux sessions runtime. Points d'entrée C++ # Inclure cynlmm/bake/baker.hpp et lier cynlmm::bake . bake(database, config, source) reçoit une MocapDatabase préparée ; bakeProcedural(config) crée la banque intégrée. Les deux renvoient Result<BakeOutput> . Vérifier ok() avant value() , puis utiliser saveAsset(output.asset, path) et vérifier le Status renvoyé. cynlmm-bake --preset tiny --backend cpu --bvh walk.bvh --bvh run.bvh --bvh-scale 0.01 --out mocap.cynlmm cynlmm-bake --preset balanced --backend auto --bvh walk.bvh --no-procedural --out locomotion.cynlmm",
+      "headings": [
+        {
+          "id": "input",
+          "text": "Banque procédurale ou BVH",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "Options de ligne de commande",
+          "level": 2
+        },
+        {
+          "id": "training",
+          "text": "Étapes d'entraînement",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "Points d'entrée C++",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2"
+      ],
+      "searchSections": [
+        {
+          "anchor": "input",
+          "start": 28,
+          "end": 886
+        },
+        {
+          "anchor": "options",
+          "start": 918,
+          "end": 1817
+        },
+        {
+          "anchor": "training",
+          "start": 1842,
+          "end": 3517
+        },
+        {
+          "anchor": "api",
+          "start": 3540,
+          "end": 3852
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "cynlmm-bake --preset tiny --backend cpu --bvh walk.bvh --bvh run.bvh --bvh-scale 0.01 --out mocap.cynlmm\ncynlmm-bake --preset balanced --backend auto --bvh walk.bvh --no-procedural --out locomotion.cynlmm",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "e32bdb8aafe9"
+    },
+    {
+      "id": "cpu-runtime",
+      "title": "Runtime CPU",
+      "description": "Charger un asset, animer les personnages et lire les poses pour le gameplay ou le skinning.",
+      "section": "Runtime",
+      "parent": "overview",
+      "order": 3,
+      "sourceRevision": "1",
+      "previous": "baking",
+      "next": "gpu-runtime",
+      "locale": "fr",
+      "html": "<h2 id=\"create\">Créer une session<a class=\"heading-anchor\" href=\"#/fr/cpu-runtime/create\" aria-label=\"Lien vers Créer une session\">#</a></h2><p>Inclure <code>cynlmm/core/cpu_session.hpp</code> et lier <code>cynlmm::core</code>. La fonction suivante crée un personnage et le fait avancer une fois. Dans une application, conserver l&#39;asset, la session et l&#39;identifiant, puis fournir le mouvement souhaité et actualiser la session à chaque frame.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">\"cynlmm/core/cpu_session.hpp\"</span></span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;memory></span></span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;utility></span></span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"> </span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cynlmm<span class=\"token double-colon punctuation\">::</span>Status <span class=\"token function\">firstTick</span><span class=\"token punctuation\">(</span><span class=\"token keyword\">const</span> <span class=\"token keyword\">char</span><span class=\"token operator\">*</span> filename<span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L6\" data-line=\"6\">    <span class=\"token keyword\">auto</span> loaded <span class=\"token operator\">=</span> cynlmm<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">loadAsset</span><span class=\"token punctuation\">(</span>filename<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>loaded<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> loaded<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">    <span class=\"token keyword\">auto</span> asset <span class=\"token operator\">=</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token generic-function\"><span class=\"token function\">make_shared</span><span class=\"token generic class-name\"><span class=\"token operator\">&lt;</span><span class=\"token keyword\">const</span> cynlmm<span class=\"token double-colon punctuation\">::</span>LmmAsset<span class=\"token operator\">></span></span></span><span class=\"token punctuation\">(</span>std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">move</span><span class=\"token punctuation\">(</span>loaded<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    <span class=\"token keyword\">auto</span> created <span class=\"token operator\">=</span> cynlmm<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">CpuLmmSession</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">create</span><span class=\"token punctuation\">(</span>asset<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L10\" data-line=\"10\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>created<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> created<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L11\" data-line=\"11\">    <span class=\"token keyword\">auto</span> session <span class=\"token operator\">=</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">move</span><span class=\"token punctuation\">(</span>created<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L12\" data-line=\"12\">    <span class=\"token keyword\">auto</span> added <span class=\"token operator\">=</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">addCharacter</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">{</span><span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.0f</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L13\" data-line=\"13\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>added<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> added<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L14\" data-line=\"14\">    <span class=\"token keyword\">const</span> <span class=\"token keyword\">auto</span> id <span class=\"token operator\">=</span> added<span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L15\" data-line=\"15\">    <span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">setDesiredMotion</span><span class=\"token punctuation\">(</span>id<span class=\"token punctuation\">,</span> <span class=\"token punctuation\">{</span><span class=\"token punctuation\">{</span><span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.0f</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L16\" data-line=\"16\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>status<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token keyword\">return</span> status<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L17\" data-line=\"17\">    <span class=\"token keyword\">return</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">update</span><span class=\"token punctuation\">(</span><span class=\"token number\">1.0f</span> <span class=\"token operator\">/</span> <span class=\"token number\">60.0f</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L18\" data-line=\"18\"><span class=\"token punctuation\">}</span></span></code></pre></div><p><code>CpuSessionDesc</code> prévoit par défaut 64 personnages et une recherche Projector toutes les 10 frames. Les recherches sont décalées entre personnages. Un changement brutal d&#39;entrée peut forcer une recherche lorsque <code>forceSearchOnInputChange</code> est actif. Vérifier chaque <code>Status</code> ou <code>Result</code> avant d&#39;utiliser sa sortie.</p>\n<h2 id=\"poses\">Actualiser et lire les poses<a class=\"heading-anchor\" href=\"#/fr/cpu-runtime/poses\" aria-label=\"Lien vers Actualiser et lire les poses\">#</a></h2><p><code>setDesiredMotion(id, motion)</code> reçoit une vitesse planaire dans le monde et un yaw souhaité ; cette entrée persiste. <code>update(dt)</code> accumule le temps et effectue des ticks fixes à 60 Hz, en conservant le reste. <code>tick()</code> avance exactement d&#39;un tick.</p>\n<p>Chaque tick effectue Stepper, contrôleur à ressorts, recherches Projector prévues, Decompressor, inertialisation, root motion, cinématique directe et verrouillage des pieds. <code>pose(id)</code> renvoie une <code>CharacterPoseView</code> avec transformations locales/monde, contacts, indicateurs de verrouillage et vitesse du root. Ses spans désignent la mémoire de la session ; les consommer ou les copier avant de modifier ou détruire la session.</p>\n<p><code>writeWorldMatrices(id, out3x4)</code> écrit 21 matrices monde 3×4 en row-major : prévoir <code>kBoneCount * 12</code> floats. Appliquer les conventions de skinning et transformations inverses de pose de référence de votre moteur ; ces matrices ne constituent pas un renderer complet.</p>\n<h2 id=\"controls\">Contrôles publics<a class=\"heading-anchor\" href=\"#/fr/cpu-runtime/controls\" aria-label=\"Lien vers Contrôles publics\">#</a></h2><table>\n<thead>\n<tr>\n<th>API / réglage</th>\n<th>Rôle</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>resetCharacter(id, position, yaw)</code></td>\n<td>Téléporter et réinitialiser à l&#39;arrêt.</td>\n</tr>\n<tr>\n<td><code>requestSearch(id)</code></td>\n<td>Demander une recherche Projector au prochain tick.</td>\n</tr>\n<tr>\n<td><code>setTrajectoryOverride(id, optionalQuery)</code></td>\n<td>Remplacer la trajectoire prédite par une requête dans le repère du root ; annuler avec <code>std::nullopt</code>.</td>\n</tr>\n<tr>\n<td><code>RootMode::AnimationDriven</code></td>\n<td>Utiliser le root motion de l&#39;animation.</td>\n</tr>\n<tr>\n<td><code>RootMode::SimulationAdjusted</code></td>\n<td>Rapprocher le root motion de la simulation à ressorts ; défaut.</td>\n</tr>\n<tr>\n<td><code>state(id)</code> / <code>rawPose(id)</code></td>\n<td>Examiner l&#39;état normalisé et la sortie brute du Decompressor.</td>\n</tr>\n<tr>\n<td><code>simulation(id)</code> / <code>stats()</code></td>\n<td>Examiner le contrôleur et les compteurs de ticks/recherches.</td>\n</tr>\n</tbody></table>\n<p>Les identifiants valides viennent de <code>addCharacter</code> ; ne pas passer d&#39;identifiants arbitraires aux accesseurs de pose ou d&#39;état. <code>maxCharacters</code> fixe la capacité à la création.</p>\n<h2 id=\"host\">Services hôte et parité<a class=\"heading-anchor\" href=\"#/fr/cpu-runtime/host\" aria-label=\"Lien vers Services hôte et parité\">#</a></h2><p>L&#39;inférence par lots et le traitement des personnages utilisent <code>cynnl::parallelFor</code>. Installer un <code>IParallelExecutor</code> hôte avec <code>cynnl::setParallelExecutor</code>, ou utiliser le pool de CyNNL. <code>cynnl::setHostAllocator</code> fournit l&#39;intégration de l&#39;allocation. Une session n&#39;est pas thread-safe ; des sessions distinctes peuvent tourner sur des threads différents avec la synchronisation hôte appropriée.</p>\n<p><code>gpuParityMode=true</code> sélectionne l&#39;arithmétique GPU : inertialisation exponentielle en espace pose, sans verrouillage des pieds ni recherches forcées. L&#39;associer à <code>CpuPrecisionMode::Fp16Emulated</code> pour les <a href=\"#/fr/gpu-runtime/parity\">comparaisons GPU</a> ; ce n&#39;est pas le mode CPU normal de gameplay.</p>\n",
+      "text": "Créer une session # Inclure cynlmm/core/cpu_session.hpp et lier cynlmm::core . La fonction suivante crée un personnage et le fait avancer une fois. Dans une application, conserver l'asset, la session et l'identifiant, puis fournir le mouvement souhaité et actualiser la session à chaque frame. cpp Copier # include \"cynlmm/core/cpu_session.hpp\" # include <memory> # include <utility> cynlmm :: Status firstTick ( const char * filename ) { auto loaded = cynlmm :: loadAsset ( filename ) ; if ( ! loaded . ok ( ) ) return loaded . status ( ) ; auto asset = std :: make_shared < const cynlmm :: LmmAsset > ( std :: move ( loaded . value ( ) ) ) ; auto created = cynlmm :: CpuLmmSession :: create ( asset ) ; if ( ! created . ok ( ) ) return created . status ( ) ; auto session = std :: move ( created . value ( ) ) ; auto added = session . addCharacter ( { 0 , 0 , 0 } , 0.0f ) ; if ( ! added . ok ( ) ) return added . status ( ) ; const auto id = added . value ( ) ; auto status = session . setDesiredMotion ( id , { { 0 , 0 , 1 } , 0.0f } ) ; if ( ! status . ok ( ) ) return status ; return session . update ( 1.0f / 60.0f ) ; } CpuSessionDesc prévoit par défaut 64 personnages et une recherche Projector toutes les 10 frames. Les recherches sont décalées entre personnages. Un changement brutal d'entrée peut forcer une recherche lorsque forceSearchOnInputChange est actif. Vérifier chaque Status ou Result avant d'utiliser sa sortie. Actualiser et lire les poses # setDesiredMotion(id, motion) reçoit une vitesse planaire dans le monde et un yaw souhaité ; cette entrée persiste. update(dt) accumule le temps et effectue des ticks fixes à 60 Hz, en conservant le reste. tick() avance exactement d'un tick. Chaque tick effectue Stepper, contrôleur à ressorts, recherches Projector prévues, Decompressor, inertialisation, root motion, cinématique directe et verrouillage des pieds. pose(id) renvoie une CharacterPoseView avec transformations locales/monde, contacts, indicateurs de verrouillage et vitesse du root. Ses spans désignent la mémoire de la session ; les consommer ou les copier avant de modifier ou détruire la session. writeWorldMatrices(id, out3x4) écrit 21 matrices monde 3×4 en row-major : prévoir kBoneCount * 12 floats. Appliquer les conventions de skinning et transformations inverses de pose de référence de votre moteur ; ces matrices ne constituent pas un renderer complet. Contrôles publics # API / réglage Rôle resetCharacter(id, position, yaw) Téléporter et réinitialiser à l'arrêt. requestSearch(id) Demander une recherche Projector au prochain tick. setTrajectoryOverride(id, optionalQuery) Remplacer la trajectoire prédite par une requête dans le repère du root ; annuler avec std::nullopt . RootMode::AnimationDriven Utiliser le root motion de l'animation. RootMode::SimulationAdjusted Rapprocher le root motion de la simulation à ressorts ; défaut. state(id) / rawPose(id) Examiner l'état normalisé et la sortie brute du Decompressor. simulation(id) / stats() Examiner le contrôleur et les compteurs de ticks/recherches. Les identifiants valides viennent de addCharacter ; ne pas passer d'identifiants arbitraires aux accesseurs de pose ou d'état. maxCharacters fixe la capacité à la création. Services hôte et parité # L'inférence par lots et le traitement des personnages utilisent cynnl::parallelFor . Installer un IParallelExecutor hôte avec cynnl::setParallelExecutor , ou utiliser le pool de CyNNL. cynnl::setHostAllocator fournit l'intégration de l'allocation. Une session n'est pas thread-safe ; des sessions distinctes peuvent tourner sur des threads différents avec la synchronisation hôte appropriée. gpuParityMode=true sélectionne l'arithmétique GPU : inertialisation exponentielle en espace pose, sans verrouillage des pieds ni recherches forcées. L'associer à CpuPrecisionMode::Fp16Emulated pour les comparaisons GPU ; ce n'est pas le mode CPU normal de gameplay. #include \"cynlmm/core/cpu_session.hpp\" #include <memory> #include <utility> cynlmm::Status firstTick(const char* filename) { auto loaded = cynlmm::loadAsset(filename); if (!loaded.ok()) return loaded.status(); auto asset = std::make_shared<const cynlmm::LmmAsset>(std::move(loaded.value())); auto created = cynlmm::CpuLmmSession::create(asset); if (!created.ok()) return created.status(); auto session = std::move(created.value()); auto added = session.addCharacter({0, 0, 0}, 0.0f); if (!added.ok()) return added.status(); const auto id = added.value(); auto status = session.setDesiredMotion(id, {{0, 0, 1}, 0.0f}); if (!status.ok()) return status; return session.update(1.0f / 60.0f); }",
+      "headings": [
+        {
+          "id": "create",
+          "text": "Créer une session",
+          "level": 2
+        },
+        {
+          "id": "poses",
+          "text": "Actualiser et lire les poses",
+          "level": 2
+        },
+        {
+          "id": "controls",
+          "text": "Contrôles publics",
+          "level": 2
+        },
+        {
+          "id": "host",
+          "text": "Services hôte et parité",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+        "L11",
+        "L12",
+        "L13",
+        "L14",
+        "L15",
+        "L16",
+        "L17",
+        "L18"
+      ],
+      "searchSections": [
+        {
+          "anchor": "create",
+          "start": 20,
+          "end": 1434
+        },
+        {
+          "anchor": "poses",
+          "start": 1466,
+          "end": 2394
+        },
+        {
+          "anchor": "controls",
+          "start": 2415,
+          "end": 3222
+        },
+        {
+          "anchor": "host",
+          "start": 3249,
+          "end": 3906
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "#include \"cynlmm/core/cpu_session.hpp\"\n#include <memory>\n#include <utility>\n\ncynlmm::Status firstTick(const char* filename) {\n    auto loaded = cynlmm::loadAsset(filename);\n    if (!loaded.ok()) return loaded.status();\n    auto asset = std::make_shared<const cynlmm::LmmAsset>(std::move(loaded.value()));\n    auto created = cynlmm::CpuLmmSession::create(asset);\n    if (!created.ok()) return created.status();\n    auto session = std::move(created.value());\n    auto added = session.addCharacter({0, 0, 0}, 0.0f);\n    if (!added.ok()) return added.status();\n    const auto id = added.value();\n    auto status = session.setDesiredMotion(id, {{0, 0, 1}, 0.0f});\n    if (!status.ok()) return status;\n    return session.update(1.0f / 60.0f);\n}",
+      "assets": [],
+      "links": [
+        "#/fr/gpu-runtime/parity"
+      ],
+      "kind": "guide",
+      "revision": "bbcd0e7f9563"
+    },
+    {
+      "id": "data-format",
+      "title": "Coordonnées et format d'asset",
+      "description": "Comprendre le squelette, les vecteurs, les sections binaires et la validation.",
+      "section": "Référence",
+      "parent": "overview",
+      "order": 5,
+      "sourceRevision": "1",
+      "previous": "gpu-runtime",
+      "next": "performance",
+      "locale": "fr",
+      "html": "<h2 id=\"coordinates\">Coordonnées et squelette<a class=\"heading-anchor\" href=\"#/fr/data-format/coordinates\" aria-label=\"Lien vers Coordonnées et squelette\">#</a></h2><p>Utiliser mètres et secondes, un repère main droite, +Y vers le haut, +Z vers l&#39;avant et +X vers la gauche du personnage. Convertir les centimètres ou coordonnées Z-up à la frontière de l&#39;hôte. Les quaternions décrivent des rotations actives et sont stockés <code>(w, x, y, z)</code>. La simulation tourne à 60 Hz.</p>\n<p>Le squelette neutre comporte 21 os. L&#39;os 0 est le root de simulation au sol, en yaw seul ; l&#39;os 1 est Hips. Les os 2–4 sont Spine, Spine1 et Head. Les os 5–12 sont les Shoulder, Arm, ForeArm et Hand gauche/droit ; les os 13–20 sont les UpLeg, Leg, Foot et Toe gauche/droit.</p>\n<h2 id=\"vectors\">Features, état et pose<a class=\"heading-anchor\" href=\"#/fr/data-format/vectors\" aria-label=\"Lien vers Features, état et pose\">#</a></h2><p>Les 27 features de matching sont exprimées dans le repère du root courant et normalisées par groupe :</p>\n<table>\n<thead>\n<tr>\n<th>Plage</th>\n<th>Contenu</th>\n<th>Poids de matching</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>[0,6)</code></td>\n<td>Positions des pieds gauche/droit</td>\n<td>0.75</td>\n</tr>\n<tr>\n<td><code>[6,12)</code></td>\n<td>Vitesses des pieds</td>\n<td>1.0</td>\n</tr>\n<tr>\n<td><code>[12,15)</code></td>\n<td>Vitesse des hanches</td>\n<td>1.0</td>\n</tr>\n<tr>\n<td><code>[15,21)</code></td>\n<td>Positions x/z futures du root à +12, +24 et +36 frames</td>\n<td>1.0</td>\n</tr>\n<tr>\n<td><code>[21,27)</code></td>\n<td>Directions x/z futures aux mêmes frames</td>\n<td>1.5</td>\n</tr>\n</tbody></table>\n<p>L&#39;état de mouvement normalisé contient 59 floats : 27 features et 32 valeurs latentes. La pose décodée contient 128 floats :</p>\n<table>\n<thead>\n<tr>\n<th>Plage</th>\n<th>Contenu</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>[0,120)</code></td>\n<td>Rotations locales des os 1–20, représentation continue 6D à deux colonnes et reconstruction par Gram–Schmidt.</td>\n</tr>\n<tr>\n<td><code>[120,123)</code></td>\n<td>Position locale des hanches.</td>\n</tr>\n<tr>\n<td><code>[123,126)</code></td>\n<td>Vitesse x/z du root et vitesse angulaire autour de +Y.</td>\n</tr>\n<tr>\n<td><code>[126,128)</code></td>\n<td>Probabilités de contact des pieds gauche/droit.</td>\n</tr>\n</tbody></table>\n<p>Ce vecteur d&#39;entraînement/sortie diffère du <code>GpuAgentPose</code> de 96 floats, qui contient des quaternions décodés. Ne pas intervertir leurs strides.</p>\n<h2 id=\"container\">Conteneur binaire<a class=\"heading-anchor\" href=\"#/fr/data-format/container\" aria-label=\"Lien vers Conteneur binaire\">#</a></h2><p><code>.cynlmm</code> est little-endian, au format version 1. Les sections sont alignées sur 64 octets. L&#39;en-tête de 64 octets contient le magic <code>CYNLMM\\0\\n</code> dans un champ de huit octets, la version, les flags, le nombre de sections, la taille d&#39;en-tête, la taille totale, les CRC32 du payload et de l&#39;en-tête, puis des octets réservés. La table commence à l&#39;offset 64, avec 32 octets par entrée : tag, flags, offset/taille 64 bits, CRC32 et champ réservé.</p>\n<table>\n<thead>\n<tr>\n<th>Section</th>\n<th>Contenu</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>SKEL</code></td>\n<td>Noms d&#39;os, parents et offsets de repos.</td>\n</tr>\n<tr>\n<td><code>FEAT</code></td>\n<td>Constantes de disposition, fréquence et poids de matching.</td>\n</tr>\n<tr>\n<td><code>NORM</code></td>\n<td>Normalisations des features, latent, pose et delta.</td>\n</tr>\n<tr>\n<td><code>NDEC</code></td>\n<td>Réseau CyNNL Decompressor avec poids EMA.</td>\n</tr>\n<tr>\n<td><code>NSTP</code></td>\n<td>Réseau Stepper.</td>\n</tr>\n<tr>\n<td><code>NPRJ</code></td>\n<td>Réseau Projector.</td>\n</tr>\n<tr>\n<td><code>INFO</code></td>\n<td>Informations et métriques du bake en lignes UTF-8 <code>key=value</code>.</td>\n</tr>\n</tbody></table>\n<p>Les CRC32 protègent l&#39;en-tête, le payload et les sections contre une corruption accidentelle ; ils ne sont pas une signature d&#39;authenticité. <code>loadAsset</code> vérifie le format et la taille (256 Mio maximum), les sommes de contrôle, les dimensions des réseaux et la cohérence des normalisations. Traiter <code>ChecksumMismatch</code>, <code>InvalidFormat</code> et les autres statuts dans l&#39;hôte.</p>\n<h2 id=\"api\">API publique de sérialisation<a class=\"heading-anchor\" href=\"#/fr/data-format/api\" aria-label=\"Lien vers API publique de sérialisation\">#</a></h2><p>Inclure <code>cynlmm/core/asset.hpp</code>. <code>loadAsset(path)</code> et <code>deserializeAsset(bytes)</code> renvoient <code>Result&lt;LmmAsset&gt;</code>. <code>saveAsset(asset, path)</code> renvoie un <code>Status</code> et écrit un fichier temporaire avant renommage. <code>serializeAsset(asset)</code> renvoie un résultat contenant un vecteur d&#39;octets. Appeler <code>LmmAsset::validate()</code> pour un asset construit ou modifié en mémoire.</p>\n<p>Le champ INFO <code>source</code> peut enregistrer les noms des BVH d&#39;entrée. Choisir des noms de démonstration portables pour les assets distribués.</p>\n",
+      "text": "Coordonnées et squelette # Utiliser mètres et secondes, un repère main droite, +Y vers le haut, +Z vers l'avant et +X vers la gauche du personnage. Convertir les centimètres ou coordonnées Z-up à la frontière de l'hôte. Les quaternions décrivent des rotations actives et sont stockés (w, x, y, z) . La simulation tourne à 60 Hz. Le squelette neutre comporte 21 os. L'os 0 est le root de simulation au sol, en yaw seul ; l'os 1 est Hips. Les os 2–4 sont Spine, Spine1 et Head. Les os 5–12 sont les Shoulder, Arm, ForeArm et Hand gauche/droit ; les os 13–20 sont les UpLeg, Leg, Foot et Toe gauche/droit. Features, état et pose # Les 27 features de matching sont exprimées dans le repère du root courant et normalisées par groupe : Plage Contenu Poids de matching [0,6) Positions des pieds gauche/droit 0.75 [6,12) Vitesses des pieds 1.0 [12,15) Vitesse des hanches 1.0 [15,21) Positions x/z futures du root à +12, +24 et +36 frames 1.0 [21,27) Directions x/z futures aux mêmes frames 1.5 L'état de mouvement normalisé contient 59 floats : 27 features et 32 valeurs latentes. La pose décodée contient 128 floats : Plage Contenu [0,120) Rotations locales des os 1–20, représentation continue 6D à deux colonnes et reconstruction par Gram–Schmidt. [120,123) Position locale des hanches. [123,126) Vitesse x/z du root et vitesse angulaire autour de +Y. [126,128) Probabilités de contact des pieds gauche/droit. Ce vecteur d'entraînement/sortie diffère du GpuAgentPose de 96 floats, qui contient des quaternions décodés. Ne pas intervertir leurs strides. Conteneur binaire # .cynlmm est little-endian, au format version 1. Les sections sont alignées sur 64 octets. L'en-tête de 64 octets contient le magic CYNLMM\\0\\n dans un champ de huit octets, la version, les flags, le nombre de sections, la taille d'en-tête, la taille totale, les CRC32 du payload et de l'en-tête, puis des octets réservés. La table commence à l'offset 64, avec 32 octets par entrée : tag, flags, offset/taille 64 bits, CRC32 et champ réservé. Section Contenu SKEL Noms d'os, parents et offsets de repos. FEAT Constantes de disposition, fréquence et poids de matching. NORM Normalisations des features, latent, pose et delta. NDEC Réseau CyNNL Decompressor avec poids EMA. NSTP Réseau Stepper. NPRJ Réseau Projector. INFO Informations et métriques du bake en lignes UTF-8 key=value . Les CRC32 protègent l'en-tête, le payload et les sections contre une corruption accidentelle ; ils ne sont pas une signature d'authenticité. loadAsset vérifie le format et la taille (256 Mio maximum), les sommes de contrôle, les dimensions des réseaux et la cohérence des normalisations. Traiter ChecksumMismatch , InvalidFormat et les autres statuts dans l'hôte. API publique de sérialisation # Inclure cynlmm/core/asset.hpp . loadAsset(path) et deserializeAsset(bytes) renvoient Result<LmmAsset> . saveAsset(asset, path) renvoie un Status et écrit un fichier temporaire avant renommage. serializeAsset(asset) renvoie un résultat contenant un vecteur d'octets. Appeler LmmAsset::validate() pour un asset construit ou modifié en mémoire. Le champ INFO source peut enregistrer les noms des BVH d'entrée. Choisir des noms de démonstration portables pour les assets distribués.",
+      "headings": [
+        {
+          "id": "coordinates",
+          "text": "Coordonnées et squelette",
+          "level": 2
+        },
+        {
+          "id": "vectors",
+          "text": "Features, état et pose",
+          "level": 2
+        },
+        {
+          "id": "container",
+          "text": "Conteneur binaire",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "API publique de sérialisation",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "coordinates",
+          "start": 27,
+          "end": 602
+        },
+        {
+          "anchor": "vectors",
+          "start": 628,
+          "end": 1548
+        },
+        {
+          "anchor": "container",
+          "start": 1569,
+          "end": 2713
+        },
+        {
+          "anchor": "api",
+          "start": 2746,
+          "end": 3224
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "ebdf3c9abb1c"
+    },
+    {
+      "id": "gpu-runtime",
+      "title": "Runtime de foule Vulkan",
+      "description": "Enregistrer l'animation de foule sur le device hôte et utiliser ses buffers de pose.",
+      "section": "Runtime",
+      "parent": "cpu-runtime",
+      "order": 4,
+      "sourceRevision": "1",
+      "previous": "cpu-runtime",
+      "next": "data-format",
+      "locale": "fr",
+      "html": "<h2 id=\"setup\">Vulkan fourni par l&#39;hôte<a class=\"heading-anchor\" href=\"#/fr/gpu-runtime/setup\" aria-label=\"Lien vers Vulkan fourni par l&#39;hôte\">#</a></h2><p>Inclure <code>cynlmm/vk/vk_session.hpp</code> et lier <code>cynlmm::vk</code>. Compiler avec <code>CYNLMM_ENABLE_VULKAN=ON</code>, un SDK Vulkan et Slang. CyNLMM ne crée pas le device de l&#39;application. Encapsuler le device hôte avec <code>VkContext::create(ExternalVkContext{...})</code> de CyNNL et garder contexte, device, queue et command pool vivants pendant leur utilisation.</p>\n<p>La signature principale de création est :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token keyword\">static</span> Result<span class=\"token operator\">&lt;</span>VkLmmSession<span class=\"token operator\">></span> <span class=\"token function\">create</span><span class=\"token punctuation\">(</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">    <span class=\"token keyword\">const</span> cynnl<span class=\"token double-colon punctuation\">::</span>vk<span class=\"token double-colon punctuation\">::</span>VkContext<span class=\"token operator\">&amp;</span> ctx<span class=\"token punctuation\">,</span> VkQueue queue<span class=\"token punctuation\">,</span> VkCommandPool pool<span class=\"token punctuation\">,</span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\">    std<span class=\"token double-colon punctuation\">::</span>shared_ptr<span class=\"token operator\">&lt;</span><span class=\"token keyword\">const</span> LmmAsset<span class=\"token operator\">></span> asset<span class=\"token punctuation\">,</span> <span class=\"token keyword\">const</span> VkSessionDesc<span class=\"token operator\">&amp;</span> desc <span class=\"token operator\">=</span> <span class=\"token punctuation\">{</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span></code></pre></div><p>La création transfère les poids des réseaux de façon synchrone. Vérifier le résultat, puis appeler <code>addAgent(position, yaw)</code> pour chaque agent et conserver les identifiants renvoyés. <code>VkSessionDesc::maxAgents</code> vaut 10 000 par défaut. Utiliser les identifiants valides pour <code>setDesiredMotion</code> et vérifier son statut.</p>\n<h2 id=\"recording\">Enregistrer une frame<a class=\"heading-anchor\" href=\"#/fr/gpu-runtime/recording\" aria-label=\"Lien vers Enregistrer une frame\">#</a></h2><p><code>recordTick(cmd)</code> enregistre un tick fixe à 60 Hz dans le command buffer fourni. L&#39;hôte gère l&#39;enregistrement, la soumission, la synchronisation et la durée de vie des ressources. Accumuler le temps des frames dans l&#39;hôte et enregistrer le nombre de ticks nécessaire ; ne pas faire dépendre la vitesse d&#39;animation de la fréquence de rendu.</p>\n<p>La séquence est Stepper → <code>lmm_integrate</code> → Projector planifié → Decompressor → <code>lmm_finalize</code>. La finalisation traite les transitions, l&#39;inertialisation exponentielle en espace pose, le décodage des rotations 6D, le root motion, la cinématique directe et les matrices monde optionnelles. Le GPU n&#39;exécute pas le solveur CPU de verrouillage des pieds.</p>\n<p>Les données hôte en attente, dont le mouvement souhaité et les nouveaux agents, sont écrites par <code>vkCmdUpdateBuffer</code> au tick suivant. Les setters hôte peuvent être utilisés pendant que des ticks précédents sont en vol, mais la session elle-même n&#39;est pas thread-safe. Ne pas enregistrer ou modifier simultanément une session depuis plusieurs threads hôte.</p>\n<h2 id=\"buffers\">Buffers de sortie<a class=\"heading-anchor\" href=\"#/fr/gpu-runtime/buffers\" aria-label=\"Lien vers Buffers de sortie\">#</a></h2><table>\n<thead>\n<tr>\n<th>Accesseur</th>\n<th>Disposition / rôle</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>posesBuffer()</code></td>\n<td>Un <code>GpuAgentPose</code> par agent : 96 floats comprenant root, hanches, contacts, vitesses et 21 quaternions locaux.</td>\n</tr>\n<tr>\n<td><code>worldMatricesBuffer()</code></td>\n<td><code>[agentCount][21][12]</code> floats, matrices monde 3×4 row-major si activées.</td>\n</tr>\n<tr>\n<td><code>deviceBytes()</code></td>\n<td>Mémoire device attribuée à la session.</td>\n</tr>\n<tr>\n<td><code>inferBackend()</code></td>\n<td>Backend d&#39;inférence CyNNL sélectionné.</td>\n</tr>\n</tbody></table>\n<p>Utiliser le buffer de matrices dans le pipeline de skinning hôte. <code>recordTick</code> termine par une barrière de visibilité compute/transfer/host ; ajouter la synchronisation appropriée à vos étapes de rendu et transferts entre queues. <code>recordReadback</code> copie les poses dans une tranche <code>TRANSFER_DST</code>. Les helpers synchrones <code>tick</code>, <code>readPoses</code>, <code>readWorldMatrices</code> et <code>readStates</code> servent aux outils et diagnostics ; attendre un readback GPU à chaque frame compromet un parcours de rendu asynchrone.</p>\n<h2 id=\"parity\">Backend, démarrage et parité<a class=\"heading-anchor\" href=\"#/fr/gpu-runtime/parity\" aria-label=\"Lien vers Backend, démarrage et parité\">#</a></h2><p>CyNNL choisit parmi ses chemins CoopMat, CoopVec et FP16 disponibles. Les capacités du device et du driver déterminent le backend utilisable ; la seule version Vulkan ne suffit pas. Fournir un <code>VkPipelineCache</code> persistant via <code>VkSessionDesc::pipelineCache</code> ou le contexte externe pour réutiliser les compilations. La compilation initiale des réseaux CoopMat <code>balanced</code> a pris 130–160 secondes dans la configuration mesurée ; les créations suivantes prenaient moins d&#39;une seconde.</p>\n<p>Pour une comparaison numérique, créer une session CPU avec <code>gpuParityMode=true</code> et <code>CpuPrecisionMode::Fp16Emulated</code>, en alignant ses réglages sur le GPU. Le mode CPU normal comprend des transitions et un verrouillage des pieds différents. Voir les <a href=\"#/fr/performance/gpu\">performances</a> pour le périmètre de la comparaison enregistrée.</p>\n",
+      "text": "Vulkan fourni par l'hôte # Inclure cynlmm/vk/vk_session.hpp et lier cynlmm::vk . Compiler avec CYNLMM_ENABLE_VULKAN=ON , un SDK Vulkan et Slang. CyNLMM ne crée pas le device de l'application. Encapsuler le device hôte avec VkContext::create(ExternalVkContext{...}) de CyNNL et garder contexte, device, queue et command pool vivants pendant leur utilisation. La signature principale de création est : cpp Copier static Result < VkLmmSession > create ( const cynnl :: vk :: VkContext & ctx , VkQueue queue , VkCommandPool pool , std :: shared_ptr < const LmmAsset > asset , const VkSessionDesc & desc = { } ) ; La création transfère les poids des réseaux de façon synchrone. Vérifier le résultat, puis appeler addAgent(position, yaw) pour chaque agent et conserver les identifiants renvoyés. VkSessionDesc::maxAgents vaut 10 000 par défaut. Utiliser les identifiants valides pour setDesiredMotion et vérifier son statut. Enregistrer une frame # recordTick(cmd) enregistre un tick fixe à 60 Hz dans le command buffer fourni. L'hôte gère l'enregistrement, la soumission, la synchronisation et la durée de vie des ressources. Accumuler le temps des frames dans l'hôte et enregistrer le nombre de ticks nécessaire ; ne pas faire dépendre la vitesse d'animation de la fréquence de rendu. La séquence est Stepper → lmm_integrate → Projector planifié → Decompressor → lmm_finalize . La finalisation traite les transitions, l'inertialisation exponentielle en espace pose, le décodage des rotations 6D, le root motion, la cinématique directe et les matrices monde optionnelles. Le GPU n'exécute pas le solveur CPU de verrouillage des pieds. Les données hôte en attente, dont le mouvement souhaité et les nouveaux agents, sont écrites par vkCmdUpdateBuffer au tick suivant. Les setters hôte peuvent être utilisés pendant que des ticks précédents sont en vol, mais la session elle-même n'est pas thread-safe. Ne pas enregistrer ou modifier simultanément une session depuis plusieurs threads hôte. Buffers de sortie # Accesseur Disposition / rôle posesBuffer() Un GpuAgentPose par agent : 96 floats comprenant root, hanches, contacts, vitesses et 21 quaternions locaux. worldMatricesBuffer() [agentCount][21][12] floats, matrices monde 3×4 row-major si activées. deviceBytes() Mémoire device attribuée à la session. inferBackend() Backend d'inférence CyNNL sélectionné. Utiliser le buffer de matrices dans le pipeline de skinning hôte. recordTick termine par une barrière de visibilité compute/transfer/host ; ajouter la synchronisation appropriée à vos étapes de rendu et transferts entre queues. recordReadback copie les poses dans une tranche TRANSFER_DST . Les helpers synchrones tick , readPoses , readWorldMatrices et readStates servent aux outils et diagnostics ; attendre un readback GPU à chaque frame compromet un parcours de rendu asynchrone. Backend, démarrage et parité # CyNNL choisit parmi ses chemins CoopMat, CoopVec et FP16 disponibles. Les capacités du device et du driver déterminent le backend utilisable ; la seule version Vulkan ne suffit pas. Fournir un VkPipelineCache persistant via VkSessionDesc::pipelineCache ou le contexte externe pour réutiliser les compilations. La compilation initiale des réseaux CoopMat balanced a pris 130–160 secondes dans la configuration mesurée ; les créations suivantes prenaient moins d'une seconde. Pour une comparaison numérique, créer une session CPU avec gpuParityMode=true et CpuPrecisionMode::Fp16Emulated , en alignant ses réglages sur le GPU. Le mode CPU normal comprend des transitions et un verrouillage des pieds différents. Voir les performances pour le périmètre de la comparaison enregistrée. static Result<VkLmmSession> create( const cynnl::vk::VkContext& ctx, VkQueue queue, VkCommandPool pool, std::shared_ptr<const LmmAsset> asset, const VkSessionDesc& desc = {});",
+      "headings": [
+        {
+          "id": "setup",
+          "text": "Vulkan fourni par l'hôte",
+          "level": 2
+        },
+        {
+          "id": "recording",
+          "text": "Enregistrer une frame",
+          "level": 2
+        },
+        {
+          "id": "buffers",
+          "text": "Buffers de sortie",
+          "level": 2
+        },
+        {
+          "id": "parity",
+          "text": "Backend, démarrage et parité",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "setup",
+          "start": 27,
+          "end": 918
+        },
+        {
+          "anchor": "recording",
+          "start": 943,
+          "end": 1983
+        },
+        {
+          "anchor": "buffers",
+          "start": 2004,
+          "end": 2839
+        },
+        {
+          "anchor": "parity",
+          "start": 2871,
+          "end": 3651
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "static Result<VkLmmSession> create(\n    const cynnl::vk::VkContext& ctx, VkQueue queue, VkCommandPool pool,\n    std::shared_ptr<const LmmAsset> asset, const VkSessionDesc& desc = {});",
+      "assets": [],
+      "links": [
+        "#/fr/performance/gpu"
+      ],
+      "kind": "guide",
+      "revision": "b9a23360b7f7"
+    },
+    {
+      "id": "overview",
+      "title": "CyNLMM",
+      "description": "Locomotion par learned motion matching, indépendante du moteur.",
+      "section": "Guides",
+      "order": 0,
+      "sourceRevision": "1",
+      "next": "quickstart",
+      "locale": "fr",
+      "html": "<h2 id=\"purpose\">Rôle de CyNLMM<a class=\"heading-anchor\" href=\"#/fr/overview/purpose\" aria-label=\"Lien vers Rôle de CyNLMM\">#</a></h2><p>CyNLMM 0.1.0 est une bibliothèque C++20 de locomotion temps réel par Learned Motion Matching. Elle utilise CyNNL 0.4.0 pour l&#39;inférence et l&#39;entraînement des réseaux. Le runtime CPU ne demande pas Vulkan ; le runtime de foule optionnel enregistre ses calculs dans le command buffer Vulkan de l&#39;application hôte.</p>\n<p>Un bake hors ligne transforme une banque de mouvements en asset <code>.cynlmm</code>. Trois réseaux remplacent la banque résidente et la recherche du plus proche voisin au runtime :</p>\n<table>\n<thead>\n<tr>\n<th>Réseau</th>\n<th>Entrée → sortie</th>\n<th>Rôle</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Projector</td>\n<td>27 → 59 floats</td>\n<td>Transformer une requête de mouvement en état.</td>\n</tr>\n<tr>\n<td>Stepper</td>\n<td>59 → 59 floats</td>\n<td>Prédire le delta d&#39;état normalisé du tick suivant.</td>\n</tr>\n<tr>\n<td>Decompressor</td>\n<td>59 → 128 floats</td>\n<td>Décoder l&#39;état en pose, vitesse du root et contacts des pieds.</td>\n</tr>\n</tbody></table>\n<p>L&#39;état réunit 27 features de matching et un latent de dimension 32. Le Compressor sert uniquement à l&#39;entraînement et n&#39;est pas inclus dans l&#39;asset runtime.</p>\n<figure class=\"diagram\"><svg role=\"img\" aria-label=\"De la banque de mouvements au runtime\" aria-describedby=\"diagram-description-overview-0\" viewBox=\"0 0 890 100\" width=\"890\" height=\"100\" xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"arrow-overview-0\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0 0 10 5 0 10Z\" style=\"fill:var(--accent,#278169);stroke:none\"/></marker></defs><path d=\"M210 31L220 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M430 31L440 31\" marker-end=\"url(#arrow-overview-0)\"/><path d=\"M650 31L660 31\" marker-end=\"url(#arrow-overview-0)\"/><rect x=\"0\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"105\" y=\"35\">Banque de mouvements</tspan></text><rect x=\"220\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"325\" y=\"35\">Bake hors ligne</tspan></text><rect x=\"440\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"545\" y=\"35\">Asset .cynlmm</tspan></text><rect x=\"660\" y=\"0\" width=\"210\" height=\"62\" rx=\"8\"/><text text-anchor=\"middle\" font-weight=\"600\"><tspan x=\"765\" y=\"35\">Session CPU ou Vulkan</tspan></text></svg><figcaption>De la banque de mouvements au runtime</figcaption><details class=\"diagram-description\" id=\"diagram-description-overview-0\"><summary>Lire l’explication du schéma</summary><p>Effectuer le bake une fois, puis utiliser le même asset entraîné dans une session CPU ou Vulkan.</p><p>Éléments: Banque de mouvements · Bake hors ligne · Asset .cynlmm · Session CPU ou Vulkan</p><ol><li>Banque de mouvements → Bake hors ligne</li><li>Bake hors ligne → Asset .cynlmm</li><li>Asset .cynlmm → Session CPU ou Vulkan</li></ol></details></figure><h2 id=\"workflows\">Choisir un parcours<a class=\"heading-anchor\" href=\"#/fr/overview/workflows\" aria-label=\"Lien vers Choisir un parcours\">#</a></h2><ul>\n<li><a href=\"#/fr/quickstart\">Compiler et créer un premier asset</a>.</li>\n<li><a href=\"#/fr/baking\">Importer des clips BVH et choisir l&#39;entraînement</a>.</li>\n<li><a href=\"#/fr/cpu-runtime\">Animer les personnages de gameplay sur CPU</a>.</li>\n<li><a href=\"#/fr/gpu-runtime\">Piloter une foule sur le device Vulkan de l&#39;hôte</a>.</li>\n<li><a href=\"#/fr/data-format\">Comprendre les coordonnées, features et le format d&#39;asset</a>.</li>\n<li><a href=\"#/fr/performance\">Comparer les performances et exporter un scénario</a>.</li>\n<li><a href=\"#/fr/troubleshooting\">Résoudre les problèmes d&#39;intégration courants</a>.</li>\n</ul>\n<p>La session CPU comprend l&#39;inertialisation et le verrouillage des pieds par IK deux os. Le chemin GPU utilise une inertialisation exponentielle en espace pose et ne fournit pas le solveur de verrouillage des pieds du CPU.</p>\n<h2 id=\"references\">Distribution et références<a class=\"heading-anchor\" href=\"#/fr/overview/references\" aria-label=\"Lien vers Distribution et références\">#</a></h2><p>Il s&#39;agit de la distribution des sources 0.1.0. Compiler la bibliothèque et les outils en ligne de commande pour votre hôte ; aucune application graphique ni paquet binaire précompilé n&#39;est fourni ici. CyNLMM utilise la <a href=\"https://github.com/MrMybal/CyNLMM/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener noreferrer\">licence MIT</a>. Conserver les licences de CyNNL et des autres composants utilisés dans votre compilation.</p>\n<p>L&#39;algorithme s&#39;appuie sur Holden, Kanoun, Perepichka et Popa, <em>Learned Motion Matching</em>, SIGGRAPH 2020. Les sources, notes de version et le suivi des problèmes se trouvent dans le <a href=\"https://github.com/MrMybal/CyNLMM\" target=\"_blank\" rel=\"noopener noreferrer\">dépôt CyNLMM</a>. Les performances correspondent à un jeu de données procédural et à une configuration de mesure précis ; elles ne garantissent pas les résultats d&#39;autres banques ou matériels.</p>\n",
+      "text": "Rôle de CyNLMM # CyNLMM 0.1.0 est une bibliothèque C++20 de locomotion temps réel par Learned Motion Matching. Elle utilise CyNNL 0.4.0 pour l'inférence et l'entraînement des réseaux. Le runtime CPU ne demande pas Vulkan ; le runtime de foule optionnel enregistre ses calculs dans le command buffer Vulkan de l'application hôte. Un bake hors ligne transforme une banque de mouvements en asset .cynlmm . Trois réseaux remplacent la banque résidente et la recherche du plus proche voisin au runtime : Réseau Entrée → sortie Rôle Projector 27 → 59 floats Transformer une requête de mouvement en état. Stepper 59 → 59 floats Prédire le delta d'état normalisé du tick suivant. Decompressor 59 → 128 floats Décoder l'état en pose, vitesse du root et contacts des pieds. L'état réunit 27 features de matching et un latent de dimension 32. Le Compressor sert uniquement à l'entraînement et n'est pas inclus dans l'asset runtime. Banque de mouvements Bake hors ligne Asset .cynlmm Session CPU ou Vulkan De la banque de mouvements au runtime Lire l’explication du schéma Effectuer le bake une fois, puis utiliser le même asset entraîné dans une session CPU ou Vulkan. Éléments: Banque de mouvements · Bake hors ligne · Asset .cynlmm · Session CPU ou Vulkan Banque de mouvements → Bake hors ligne Bake hors ligne → Asset .cynlmm Asset .cynlmm → Session CPU ou Vulkan Choisir un parcours # Compiler et créer un premier asset . Importer des clips BVH et choisir l'entraînement . Animer les personnages de gameplay sur CPU . Piloter une foule sur le device Vulkan de l'hôte . Comprendre les coordonnées, features et le format d'asset . Comparer les performances et exporter un scénario . Résoudre les problèmes d'intégration courants . La session CPU comprend l'inertialisation et le verrouillage des pieds par IK deux os. Le chemin GPU utilise une inertialisation exponentielle en espace pose et ne fournit pas le solveur de verrouillage des pieds du CPU. Distribution et références # Il s'agit de la distribution des sources 0.1.0. Compiler la bibliothèque et les outils en ligne de commande pour votre hôte ; aucune application graphique ni paquet binaire précompilé n'est fourni ici. CyNLMM utilise la licence MIT . Conserver les licences de CyNNL et des autres composants utilisés dans votre compilation. L'algorithme s'appuie sur Holden, Kanoun, Perepichka et Popa, Learned Motion Matching , SIGGRAPH 2020. Les sources, notes de version et le suivi des problèmes se trouvent dans le dépôt CyNLMM . Les performances correspondent à un jeu de données procédural et à une configuration de mesure précis ; elles ne garantissent pas les résultats d'autres banques ou matériels.",
+      "headings": [
+        {
+          "id": "purpose",
+          "text": "Rôle de CyNLMM",
+          "level": 2
+        },
+        {
+          "id": "workflows",
+          "text": "Choisir un parcours",
+          "level": 2
+        },
+        {
+          "id": "references",
+          "text": "Distribution et références",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "purpose",
+          "start": 17,
+          "end": 1355
+        },
+        {
+          "anchor": "workflows",
+          "start": 1378,
+          "end": 1942
+        },
+        {
+          "anchor": "references",
+          "start": 1972,
+          "end": 2664
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/quickstart",
+        "#/fr/baking",
+        "#/fr/cpu-runtime",
+        "#/fr/gpu-runtime",
+        "#/fr/data-format",
+        "#/fr/performance",
+        "#/fr/troubleshooting",
+        "https://github.com/MrMybal/CyNLMM/blob/main/LICENSE",
+        "https://github.com/MrMybal/CyNLMM"
+      ],
+      "kind": "guide",
+      "revision": "5bb7faf80e55"
+    },
+    {
+      "id": "performance",
+      "title": "Performances et exports de scénario",
+      "description": "Interpréter les mesures d'exemple et les reproduire avec cynlmm-bench.",
+      "section": "Référence",
+      "parent": "overview",
+      "order": 6,
+      "sourceRevision": "1",
+      "previous": "data-format",
+      "next": "troubleshooting",
+      "locale": "fr",
+      "html": "<h2 id=\"scope\">Périmètre des mesures<a class=\"heading-anchor\" href=\"#/fr/performance/scope\" aria-label=\"Lien vers Périmètre des mesures\">#</a></h2><p>Les mesures d&#39;exemple enregistrées utilisent la banque procédurale, Windows 10, une RTX 3090, un GPU intégré AMD Radeon(TM) Graphics, un CPU à 24 threads et MSVC 17.10 en Release. Le scénario et le preset influencent qualité et durée. Ces chiffres sont des mesures de référence, pas des objectifs universels de performance.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">cynlmm-bench <span class=\"token parameter variable\">--help</span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\">cynlmm-bench <span class=\"token parameter variable\">--quick</span> <span class=\"token parameter variable\">--asset</span> locomotion.cynlmm</span><span class=\"code-line\" id=\"L3\" data-line=\"3\">cynlmm-bench <span class=\"token parameter variable\">--asset</span> locomotion.cynlmm <span class=\"token parameter variable\">--device</span> NVIDIA <span class=\"token parameter variable\">--agents</span> <span class=\"token number\">1000</span> <span class=\"token parameter variable\">--agents</span> <span class=\"token number\">10000</span> <span class=\"token parameter variable\">--csv</span> results.csv --export-obj scenario.obj --export-csv scenario.csv</span></code></pre></div><p><code>--device</code> et <code>--agents</code> sont répétables. Par défaut, la compilation Vulkan mesure les devices NVIDIA, AMD et Intel disponibles. <code>--quick</code> sélectionne le parcours court. Comparer à intervalle de recherche égal et distinguer une recherche seule d&#39;un tick d&#39;animation complet.</p>\n<h2 id=\"memory\">Mémoire et reconstruction<a class=\"heading-anchor\" href=\"#/fr/performance/memory\" aria-label=\"Lien vers Mémoire et reconstruction\">#</a></h2><table>\n<thead>\n<tr>\n<th>Asset</th>\n<th>Bake enregistré</th>\n<th>Reconstruction</th>\n<th>Après Projector</th>\n<th>Taille d&#39;asset</th>\n<th>Motion matching classique</th>\n<th>Ratio</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>tiny</code></td>\n<td>CPU 36 s / GPU 32 s</td>\n<td>0.46° / 0.65 cm</td>\n<td>3.2° / 3.1 cm</td>\n<td>152.8 Kio</td>\n<td>4 236 Kio</td>\n<td>×27.7</td>\n</tr>\n<tr>\n<td><code>balanced</code></td>\n<td>GPU 467 s</td>\n<td>0.16° / 0.23 cm</td>\n<td>1.9° / 2.2 cm</td>\n<td>525.1 Kio</td>\n<td>6 695 Kio</td>\n<td>×12.8</td>\n</tr>\n</tbody></table>\n<p>Le matching classique compte la banque brute, les features et la structure AABB du KNN. La banque tiny contient 6 059 frames (101 s), pour 3 491 + 745 Kio ; balanced contient 9 576 frames (160 s), pour 5 517 + 1 177 Kio. Les réseaux de taille fixe peuvent économiser davantage de mémoire lorsque la banque croît. Le bake GPU comprend toujours l&#39;autoencodeur et les rollouts CPU.</p>\n<h2 id=\"cpu\">Latence CPU<a class=\"heading-anchor\" href=\"#/fr/performance/cpu\" aria-label=\"Lien vers Latence CPU\">#</a></h2><p>Latence de recherche mono-thread, en microsecondes par requête :</p>\n<table>\n<thead>\n<tr>\n<th>Méthode</th>\n<th>tiny</th>\n<th>balanced</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>KNN exact avec AABB</td>\n<td>8.6</td>\n<td>13.7</td>\n</tr>\n<tr>\n<td>KNN force brute</td>\n<td>47.7</td>\n<td>79.6</td>\n</tr>\n<tr>\n<td>Projector</td>\n<td>5.0</td>\n<td>23.5</td>\n</tr>\n<tr>\n<td>Projector + Decompressor</td>\n<td>11.8</td>\n<td>53.2</td>\n</tr>\n</tbody></table>\n<p>Ticks complets de <code>CpuLmmSession</code>, intervalle de recherche 10, 24 threads CPU :</p>\n<table>\n<thead>\n<tr>\n<th>Personnages</th>\n<th>tiny µs/tick</th>\n<th>tiny µs/personnage</th>\n<th>balanced µs/tick</th>\n<th>balanced µs/personnage</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>1</td>\n<td>15</td>\n<td>15</td>\n<td>52</td>\n<td>52</td>\n</tr>\n<tr>\n<td>16</td>\n<td>190–200</td>\n<td>12</td>\n<td>400</td>\n<td>25</td>\n</tr>\n<tr>\n<td>64</td>\n<td>270–290</td>\n<td>4.3–4.6</td>\n<td>700</td>\n<td>11</td>\n</tr>\n</tbody></table>\n<p>Le tick complet comprend inférence, contrôleur, transition, cinématique directe et verrouillage des pieds. La colonne de recherche KNN du benchmark comprend seulement la recherche, sans lecture de pose, transitions ni IK. Le gain principal de cet exemple est la réduction de mémoire à latence comparable, pas une accélération dans toutes les configurations.</p>\n<h2 id=\"gpu\">Latence des foules GPU<a class=\"heading-anchor\" href=\"#/fr/performance/gpu\" aria-label=\"Lien vers Latence des foules GPU\">#</a></h2><p>Les ticks enregistrés de <code>VkLmmSession</code> comprennent cinématique directe et matrices monde, avec un intervalle de recherche de 10 et l&#39;inférence CoopMat :</p>\n<table>\n<thead>\n<tr>\n<th>Device</th>\n<th>Agents</th>\n<th>tiny ms GPU/tick</th>\n<th>tiny ms mur</th>\n<th>balanced ms GPU/tick</th>\n<th>VRAM</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>RTX 3090</td>\n<td>1 000</td>\n<td>0.37</td>\n<td>0.45</td>\n<td>0.96</td>\n<td>3.6 Mio</td>\n</tr>\n<tr>\n<td>RTX 3090</td>\n<td>10 000</td>\n<td>0.55</td>\n<td>0.65</td>\n<td>1.16</td>\n<td>36.5 Mio</td>\n</tr>\n<tr>\n<td>AMD Radeon(TM) Graphics</td>\n<td>1 000</td>\n<td>3.1</td>\n<td>3.2</td>\n<td>4.5</td>\n<td>3.6 Mio</td>\n</tr>\n<tr>\n<td>AMD Radeon(TM) Graphics</td>\n<td>10 000</td>\n<td>28.8</td>\n<td>29</td>\n<td>43.1</td>\n<td>36.5 Mio</td>\n</tr>\n</tbody></table>\n<p>Le temps GPU vient des timestamps entre ticks d&#39;un même command buffer. Le temps mur inclut soumission synchrone et attente. La comparaison CPU/GPU enregistrée après 120 ticks donnait un écart de root inférieur à 0.1 cm et un écart moyen de rotation des os inférieur à 0.015°, avec la configuration CPU de parité. La première compilation des pipelines est exclue des durées en régime établi ; <a href=\"#/fr/gpu-runtime/parity\">mettre les pipelines en cache</a> réduit le travail de démarrage répété.</p>\n<h2 id=\"exports\">Exports de scénario<a class=\"heading-anchor\" href=\"#/fr/performance/exports\" aria-label=\"Lien vers Exports de scénario\">#</a></h2><p><code>--export-obj</code> exporte le scénario marche → demi-tour → course → arrêt en polylignes de squelette, toutes les six frames. <code>--export-csv</code> enregistre position du root, yaw, vitesse, hauteur des hanches, contacts et verrouillage des pieds à chaque tick. <code>--csv</code> écrit les mesures au format <code>section,name,value,unit</code>. Ouvrir l&#39;OBJ dans un outil 3D compatible et les CSV dans votre outil d&#39;analyse ; ces exports ne sont pas un renderer de personnage intégré.</p>\n",
+      "text": "Périmètre des mesures # Les mesures d'exemple enregistrées utilisent la banque procédurale, Windows 10, une RTX 3090, un GPU intégré AMD Radeon(TM) Graphics, un CPU à 24 threads et MSVC 17.10 en Release. Le scénario et le preset influencent qualité et durée. Ces chiffres sont des mesures de référence, pas des objectifs universels de performance. sh Copier cynlmm-bench --help cynlmm-bench --quick --asset locomotion.cynlmm cynlmm-bench --asset locomotion.cynlmm --device NVIDIA --agents 1000 --agents 10000 --csv results.csv --export-obj scenario.obj --export-csv scenario.csv --device et --agents sont répétables. Par défaut, la compilation Vulkan mesure les devices NVIDIA, AMD et Intel disponibles. --quick sélectionne le parcours court. Comparer à intervalle de recherche égal et distinguer une recherche seule d'un tick d'animation complet. Mémoire et reconstruction # Asset Bake enregistré Reconstruction Après Projector Taille d'asset Motion matching classique Ratio tiny CPU 36 s / GPU 32 s 0.46° / 0.65 cm 3.2° / 3.1 cm 152.8 Kio 4 236 Kio ×27.7 balanced GPU 467 s 0.16° / 0.23 cm 1.9° / 2.2 cm 525.1 Kio 6 695 Kio ×12.8 Le matching classique compte la banque brute, les features et la structure AABB du KNN. La banque tiny contient 6 059 frames (101 s), pour 3 491 + 745 Kio ; balanced contient 9 576 frames (160 s), pour 5 517 + 1 177 Kio. Les réseaux de taille fixe peuvent économiser davantage de mémoire lorsque la banque croît. Le bake GPU comprend toujours l'autoencodeur et les rollouts CPU. Latence CPU # Latence de recherche mono-thread, en microsecondes par requête : Méthode tiny balanced KNN exact avec AABB 8.6 13.7 KNN force brute 47.7 79.6 Projector 5.0 23.5 Projector + Decompressor 11.8 53.2 Ticks complets de CpuLmmSession , intervalle de recherche 10, 24 threads CPU : Personnages tiny µs/tick tiny µs/personnage balanced µs/tick balanced µs/personnage 1 15 15 52 52 16 190–200 12 400 25 64 270–290 4.3–4.6 700 11 Le tick complet comprend inférence, contrôleur, transition, cinématique directe et verrouillage des pieds. La colonne de recherche KNN du benchmark comprend seulement la recherche, sans lecture de pose, transitions ni IK. Le gain principal de cet exemple est la réduction de mémoire à latence comparable, pas une accélération dans toutes les configurations. Latence des foules GPU # Les ticks enregistrés de VkLmmSession comprennent cinématique directe et matrices monde, avec un intervalle de recherche de 10 et l'inférence CoopMat : Device Agents tiny ms GPU/tick tiny ms mur balanced ms GPU/tick VRAM RTX 3090 1 000 0.37 0.45 0.96 3.6 Mio RTX 3090 10 000 0.55 0.65 1.16 36.5 Mio AMD Radeon(TM) Graphics 1 000 3.1 3.2 4.5 3.6 Mio AMD Radeon(TM) Graphics 10 000 28.8 29 43.1 36.5 Mio Le temps GPU vient des timestamps entre ticks d'un même command buffer. Le temps mur inclut soumission synchrone et attente. La comparaison CPU/GPU enregistrée après 120 ticks donnait un écart de root inférieur à 0.1 cm et un écart moyen de rotation des os inférieur à 0.015°, avec la configuration CPU de parité. La première compilation des pipelines est exclue des durées en régime établi ; mettre les pipelines en cache réduit le travail de démarrage répété. Exports de scénario # --export-obj exporte le scénario marche → demi-tour → course → arrêt en polylignes de squelette, toutes les six frames. --export-csv enregistre position du root, yaw, vitesse, hauteur des hanches, contacts et verrouillage des pieds à chaque tick. --csv écrit les mesures au format section,name,value,unit . Ouvrir l'OBJ dans un outil 3D compatible et les CSV dans votre outil d'analyse ; ces exports ne sont pas un renderer de personnage intégré. cynlmm-bench --help cynlmm-bench --quick --asset locomotion.cynlmm cynlmm-bench --asset locomotion.cynlmm --device NVIDIA --agents 1000 --agents 10000 --csv results.csv --export-obj scenario.obj --export-csv scenario.csv",
+      "headings": [
+        {
+          "id": "scope",
+          "text": "Périmètre des mesures",
+          "level": 2
+        },
+        {
+          "id": "memory",
+          "text": "Mémoire et reconstruction",
+          "level": 2
+        },
+        {
+          "id": "cpu",
+          "text": "Latence CPU",
+          "level": 2
+        },
+        {
+          "id": "gpu",
+          "text": "Latence des foules GPU",
+          "level": 2
+        },
+        {
+          "id": "exports",
+          "text": "Exports de scénario",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "scope",
+          "start": 24,
+          "end": 847
+        },
+        {
+          "anchor": "memory",
+          "start": 876,
+          "end": 1510
+        },
+        {
+          "anchor": "cpu",
+          "start": 1525,
+          "end": 2302
+        },
+        {
+          "anchor": "gpu",
+          "start": 2328,
+          "end": 3191
+        },
+        {
+          "anchor": "exports",
+          "start": 3214,
+          "end": 3660
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "cynlmm-bench --help\ncynlmm-bench --quick --asset locomotion.cynlmm\ncynlmm-bench --asset locomotion.cynlmm --device NVIDIA --agents 1000 --agents 10000 --csv results.csv --export-obj scenario.obj --export-csv scenario.csv",
+      "assets": [],
+      "links": [
+        "#/fr/gpu-runtime/parity"
+      ],
+      "kind": "guide",
+      "revision": "10c705d76794"
+    },
+    {
+      "id": "quickstart",
+      "title": "Compilation et premier asset",
+      "description": "Compiler les outils CPU et créer un asset de locomotion procédurale.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 1,
+      "sourceRevision": "1",
+      "previous": "overview",
+      "next": "baking",
+      "locale": "fr",
+      "html": "<h2 id=\"requirements\">Prérequis<a class=\"heading-anchor\" href=\"#/fr/quickstart/requirements\" aria-label=\"Lien vers Prérequis\">#</a></h2><p>Utiliser un compilateur C++20 et CMake 3.23+ pour les commandes de configuration explicites. Les presets CMake fournis, au format version 6, demandent CMake 3.25+. Les indications de compilation existantes ciblent MSVC 17.10+, GCC 12+ ou Clang 16+. Obtenir CyNNL 0.4.0 et le garder intact, normalement dans un checkout voisin <code>../CyNNL</code>. Vulkan et Slang sont facultatifs pour une compilation CPU seule.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNNL.git</span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNLMM.git</span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token builtin class-name\">cd</span> CyNLMM</span></code></pre></div><p>Choisir une révision de CyNNL dont la version de projet est 0.4.0 ; sa branche courante peut évoluer indépendamment. Pour un autre emplacement, ajouter <code>-DCYNNL_DIR=/chemin/vers/CyNNL</code> à la configuration.</p>\n<h2 id=\"build\">Compiler les outils CPU<a class=\"heading-anchor\" href=\"#/fr/quickstart/build\" aria-label=\"Lien vers Compiler les outils CPU\">#</a></h2><p>Exécuter ces commandes dans un terminal configuré pour le compilateur. Ninja doit être disponible pour ces presets ; sous Windows, utiliser le terminal développeur x64 de Visual Studio.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">--preset</span> cpu-release</span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> <span class=\"token parameter variable\">--preset</span> cpu-release</span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\">ctest <span class=\"token parameter variable\">--preset</span> cpu-release</span></code></pre></div><p>Les exécutables sont placés dans <code>build/cpu-release/</code>. L&#39;équivalent explicite, sans presets, est :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">-S</span> <span class=\"token builtin class-name\">.</span> <span class=\"token parameter variable\">-B</span> build-cpu <span class=\"token parameter variable\">-G</span> Ninja <span class=\"token parameter variable\">-DCMAKE_BUILD_TYPE</span><span class=\"token operator\">=</span>Release <span class=\"token parameter variable\">-DCYNLMM_ENABLE_VULKAN</span><span class=\"token operator\">=</span>OFF</span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> build-cpu <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\">ctest --test-dir build-cpu --output-on-failure</span></code></pre></div><p>Pour Vulkan, utiliser <code>vk-release</code>, avec un SDK Vulkan 1.3+ et <code>slangc</code> accessibles à la détection des outils de CyNNL. Les autres presets de compilation sont <code>cpu-debug</code> et <code>vk-debug</code> ; les presets de test sont fournis pour les configurations release.</p>\n<h2 id=\"first-asset\">Créer et examiner l&#39;asset<a class=\"heading-anchor\" href=\"#/fr/quickstart/first-asset\" aria-label=\"Lien vers Créer et examiner l&#39;asset\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-4-L1\" data-line=\"1\">./build/cpu-release/cynlmm-bake <span class=\"token parameter variable\">--preset</span> tiny <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--out</span> locomotion.cynlmm</span><span class=\"code-line\" id=\"code-4-L2\" data-line=\"2\">./build/cpu-release/cynlmm-bench <span class=\"token parameter variable\">--quick</span> <span class=\"token parameter variable\">--asset</span> locomotion.cynlmm</span></code></pre></div><p>Sous Windows, les noms d&#39;exécutables se terminent par <code>.exe</code>. La première commande entraîne les réseaux sur la banque procédurale fournie et écrit un asset. Elle affiche sa taille, le ratio mémoire, les erreurs de reconstruction et la durée du bake. La seconde effectue le benchmark court sur cet asset. Elle n&#39;ouvre pas de vue graphique. Ensuite, <a href=\"#/fr/cpu-runtime/create\">charger l&#39;asset dans une session CPU</a>.</p>\n<h2 id=\"cmake\">Intégration CMake<a class=\"heading-anchor\" href=\"#/fr/quickstart/cmake\" aria-label=\"Lien vers Intégration CMake\">#</a></h2><p>Les cibles publiques sont <code>cynlmm::core</code>, <code>cynlmm::bake</code> et, si activée, <code>cynlmm::vk</code>. Ajouter CyNLMM comme sous-répertoire et lier uniquement les cibles utiles à votre application :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"code-5-L1\" data-line=\"1\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNLMM_ENABLE_VULKAN <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span> FORCE<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-5-L2\" data-line=\"2\"><span class=\"token keyword\">add_subdirectory</span><span class=\"token punctuation\">(</span>external/CyNLMM<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-5-L3\" data-line=\"3\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my_app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">cynlmm::core</span><span class=\"token punctuation\">)</span></span></code></pre></div><p><code>CYNNL_DIR</code> désigne un arbre de sources. L&#39;option <code>CYNLMM_USE_INSTALLED_CYNNL=ON</code> utilise plutôt <code>find_package(CyNNL 0.4 CONFIG)</code>. Les règles d&#39;installation et d&#39;export de CyNLMM ne sont générées qu&#39;avec des cibles CyNNL importées depuis une installation, pour éviter d&#39;exporter des cibles appartenant à une compilation voisine depuis les sources.</p>\n<table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Défaut</th>\n<th>Effet</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CYNLMM_ENABLE_VULKAN</code></td>\n<td>ON</td>\n<td>Runtime Vulkan et étapes de bake GPU.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_EMBED_SPIRV</code></td>\n<td>ON</td>\n<td>Embarquer les binaires des kernels ; sinon fournir une <code>SpirvLibrary</code>.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_BUILD_TOOLS</code></td>\n<td>Projet principal</td>\n<td>Construire <code>cynlmm-bake</code>.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_BUILD_TESTS</code></td>\n<td>Projet principal</td>\n<td>Construire les tests CPU et les tests Vulkan optionnels.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_BUILD_BENCHMARKS</code></td>\n<td>Projet principal</td>\n<td>Construire <code>cynlmm-bench</code>.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_WARNINGS_AS_ERRORS</code></td>\n<td>OFF</td>\n<td>Traiter les avertissements comme des erreurs.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_INSTALL</code></td>\n<td>Projet principal</td>\n<td>Activer les règles d&#39;installation et d&#39;export applicables.</td>\n</tr>\n<tr>\n<td><code>CYNLMM_USE_INSTALLED_CYNNL</code></td>\n<td>OFF</td>\n<td>Utiliser un paquet CyNNL installé.</td>\n</tr>\n</tbody></table>\n",
+      "text": "Prérequis # Utiliser un compilateur C++20 et CMake 3.23+ pour les commandes de configuration explicites. Les presets CMake fournis, au format version 6, demandent CMake 3.25+. Les indications de compilation existantes ciblent MSVC 17.10+, GCC 12+ ou Clang 16+. Obtenir CyNNL 0.4.0 et le garder intact, normalement dans un checkout voisin ../CyNNL . Vulkan et Slang sont facultatifs pour une compilation CPU seule. sh Copier git clone https://github.com/MrMybal/CyNNL.git git clone https://github.com/MrMybal/CyNLMM.git cd CyNLMM Choisir une révision de CyNNL dont la version de projet est 0.4.0 ; sa branche courante peut évoluer indépendamment. Pour un autre emplacement, ajouter -DCYNNL_DIR=/chemin/vers/CyNNL à la configuration. Compiler les outils CPU # Exécuter ces commandes dans un terminal configuré pour le compilateur. Ninja doit être disponible pour ces presets ; sous Windows, utiliser le terminal développeur x64 de Visual Studio. sh Copier cmake --preset cpu-release cmake --build --preset cpu-release ctest --preset cpu-release Les exécutables sont placés dans build/cpu-release/ . L'équivalent explicite, sans presets, est : sh Copier cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE = Release -DCYNLMM_ENABLE_VULKAN = OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure Pour Vulkan, utiliser vk-release , avec un SDK Vulkan 1.3+ et slangc accessibles à la détection des outils de CyNNL. Les autres presets de compilation sont cpu-debug et vk-debug ; les presets de test sont fournis pour les configurations release. Créer et examiner l'asset # sh Copier ./build/cpu-release/cynlmm-bake --preset tiny --backend cpu --out locomotion.cynlmm ./build/cpu-release/cynlmm-bench --quick --asset locomotion.cynlmm Sous Windows, les noms d'exécutables se terminent par .exe . La première commande entraîne les réseaux sur la banque procédurale fournie et écrit un asset. Elle affiche sa taille, le ratio mémoire, les erreurs de reconstruction et la durée du bake. La seconde effectue le benchmark court sur cet asset. Elle n'ouvre pas de vue graphique. Ensuite, charger l'asset dans une session CPU . Intégration CMake # Les cibles publiques sont cynlmm::core , cynlmm::bake et, si activée, cynlmm::vk . Ajouter CyNLMM comme sous-répertoire et lier uniquement les cibles utiles à votre application : cmake Copier set ( CYNLMM_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE ) add_subdirectory ( external/CyNLMM ) target_link_libraries ( my_app PRIVATE cynlmm::core ) CYNNL_DIR désigne un arbre de sources. L'option CYNLMM_USE_INSTALLED_CYNNL=ON utilise plutôt find_package(CyNNL 0.4 CONFIG) . Les règles d'installation et d'export de CyNLMM ne sont générées qu'avec des cibles CyNNL importées depuis une installation, pour éviter d'exporter des cibles appartenant à une compilation voisine depuis les sources. Option Défaut Effet CYNLMM_ENABLE_VULKAN ON Runtime Vulkan et étapes de bake GPU. CYNLMM_EMBED_SPIRV ON Embarquer les binaires des kernels ; sinon fournir une SpirvLibrary . CYNLMM_BUILD_TOOLS Projet principal Construire cynlmm-bake . CYNLMM_BUILD_TESTS Projet principal Construire les tests CPU et les tests Vulkan optionnels. CYNLMM_BUILD_BENCHMARKS Projet principal Construire cynlmm-bench . CYNLMM_WARNINGS_AS_ERRORS OFF Traiter les avertissements comme des erreurs. CYNLMM_INSTALL Projet principal Activer les règles d'installation et d'export applicables. CYNLMM_USE_INSTALLED_CYNNL OFF Utiliser un paquet CyNNL installé. git clone https://github.com/MrMybal/CyNNL.git git clone https://github.com/MrMybal/CyNLMM.git cd CyNLMM cmake --preset cpu-release cmake --build --preset cpu-release ctest --preset cpu-release cmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNLMM_ENABLE_VULKAN=OFF cmake --build build-cpu --parallel ctest --test-dir build-cpu --output-on-failure ./build/cpu-release/cynlmm-bake --preset tiny --backend cpu --out locomotion.cynlmm ./build/cpu-release/cynlmm-bench --quick --asset locomotion.cynlmm set(CYNLMM_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE) add_subdirectory(external/CyNLMM) target_link_libraries(my_app PRIVATE cynlmm::core)",
+      "headings": [
+        {
+          "id": "requirements",
+          "text": "Prérequis",
+          "level": 2
+        },
+        {
+          "id": "build",
+          "text": "Compiler les outils CPU",
+          "level": 2
+        },
+        {
+          "id": "first-asset",
+          "text": "Créer et examiner l'asset",
+          "level": 2
+        },
+        {
+          "id": "cmake",
+          "text": "Intégration CMake",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3",
+        "code-4-L1",
+        "code-4-L2",
+        "code-5-L1",
+        "code-5-L2",
+        "code-5-L3"
+      ],
+      "searchSections": [
+        {
+          "anchor": "requirements",
+          "start": 12,
+          "end": 731
+        },
+        {
+          "anchor": "build",
+          "start": 758,
+          "end": 1569
+        },
+        {
+          "anchor": "first-asset",
+          "start": 1598,
+          "end": 2144
+        },
+        {
+          "anchor": "cmake",
+          "start": 2165,
+          "end": 3471
+        }
+      ],
+      "languages": [
+        "bash",
+        "cmake"
+      ],
+      "code": "git clone https://github.com/MrMybal/CyNNL.git\ngit clone https://github.com/MrMybal/CyNLMM.git\ncd CyNLMM\ncmake --preset cpu-release\ncmake --build --preset cpu-release\nctest --preset cpu-release\ncmake -S . -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DCYNLMM_ENABLE_VULKAN=OFF\ncmake --build build-cpu --parallel\nctest --test-dir build-cpu --output-on-failure\n./build/cpu-release/cynlmm-bake --preset tiny --backend cpu --out locomotion.cynlmm\n./build/cpu-release/cynlmm-bench --quick --asset locomotion.cynlmm\nset(CYNLMM_ENABLE_VULKAN OFF CACHE BOOL \"\" FORCE)\nadd_subdirectory(external/CyNLMM)\ntarget_link_libraries(my_app PRIVATE cynlmm::core)",
+      "assets": [],
+      "links": [
+        "#/fr/cpu-runtime/create"
+      ],
+      "kind": "guide",
+      "revision": "af8ca879f1dc"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Résolution des problèmes",
+      "description": "Résoudre les dépendances manquantes, assets invalides, erreurs de repère et lenteurs GPU.",
+      "section": "Guides",
+      "parent": "overview",
+      "order": 7,
+      "sourceRevision": "1",
+      "previous": "performance",
+      "next": "",
+      "locale": "fr",
+      "html": "<h2 id=\"dependency\">CMake ne trouve pas CyNNL<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/dependency\" aria-label=\"Lien vers CMake ne trouve pas CyNNL\">#</a></h2><p>Vérifier que <code>CYNNL_DIR</code> désigne la racine des sources intactes de CyNNL 0.4.0 et contient <code>include/cynnl/core/executor.hpp</code>. Avec <code>CYNLMM_USE_INSTALLED_CYNNL=ON</code>, fournir plutôt le paquet installé via <code>CMAKE_PREFIX_PATH</code>. Pour Vulkan, la dépendance doit exposer <code>cynnl::core</code> et <code>cynnl::vk</code>.</p>\n<p>Si le schéma des presets est refusé, utiliser CMake 3.25+ ou la <a href=\"#/fr/quickstart/build\">commande de configuration explicite</a>. Si le compilateur n&#39;est pas détecté sous Windows, utiliser un terminal développeur x64. Pour travailler sans outils GPU, définir <code>CYNLMM_ENABLE_VULKAN=OFF</code>.</p>\n<h2 id=\"asset\">L&#39;asset ne se charge pas<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/asset\" aria-label=\"Lien vers L&#39;asset ne se charge pas\">#</a></h2><p>Vérifier le <code>Result</code> et présenter son message de statut à l&#39;utilisateur. Confirmer que le fichier est un asset <code>.cynlmm</code> de format version 1, pas un réseau <code>.cynnl</code>. Un échec de checksum indique des octets endommagés ou incohérents : recopier ou recréer l&#39;asset plutôt que contourner la validation. Le chargement doit aussi valider la forme des réseaux et les normalisations.</p>\n<h2 id=\"coordinates\">Le personnage se déplace dans le mauvais sens ou à la mauvaise échelle<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/coordinates\" aria-label=\"Lien vers Le personnage se déplace dans le mauvais sens ou à la mauvaise échelle\">#</a></h2><p>Vérifier les mètres, +Y vers le haut, +Z vers l&#39;avant, l&#39;ordre des quaternions <code>(w,x,y,z)</code> et les transformations monde/local de l&#39;hôte. <code>DesiredMotion</code> utilise une vitesse planaire monde. L&#39;import BVH dispose de <code>--bvh-scale</code> et <code>--bvh-zup</code> ; appliquer la conversion une fois, sans la répéter sur un mouvement déjà converti. Suivre la <a href=\"#/fr/data-format/coordinates\">référence de coordonnées</a>.</p>\n<p>Si la vitesse dépend du rendu, utiliser <code>update(dt)</code> sur CPU ou accumuler des ticks fixes à 60 Hz sur Vulkan. Lire la pose après actualisation. Garder des identifiants valides et ne pas utiliser de spans périmés après une nouvelle actualisation.</p>\n<h2 id=\"gpu\">Le démarrage GPU est lent ou indisponible<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/gpu\" aria-label=\"Lien vers Le démarrage GPU est lent ou indisponible\">#</a></h2><p>La première création des pipelines peut être bien plus lente que l&#39;animation en régime établi. Réutiliser un <code>VkPipelineCache</code> persistant et comparer les créations suivantes. Vérifier les capacités réelles du device et le backend choisi plutôt que la seule version Vulkan annoncée. Examiner les statuts de création et d&#39;enregistrement. Une compilation CPU seule ne peut pas satisfaire <code>--backend gpu</code>.</p>\n<p>Pour les différences de pose, aligner le mode de parité CPU et l&#39;émulation FP16 sur le GPU. Le mode CPU normal comprend verrouillage des pieds et transitions différents ; le comparer directement ne constitue pas un test de parité GPU.</p>\n<h2 id=\"help\">Aide complémentaire<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/help\" aria-label=\"Lien vers Aide complémentaire\">#</a></h2><p>Consulter les <a href=\"https://github.com/MrMybal/CyNLMM/blob/main/VERSION.fr.md\" target=\"_blank\" rel=\"noopener noreferrer\">notes de version</a> et le <a href=\"https://github.com/MrMybal/CyNLMM/issues\" target=\"_blank\" rel=\"noopener noreferrer\">suivi des problèmes</a>. Indiquer les versions CyNLMM/CyNNL, les options de compilation utiles, le backend, un petit échantillon de mouvement reproductible et l&#39;erreur renvoyée. Utiliser des données de démonstration et des noms de fichiers portables pour partager un exemple.</p>\n",
+      "text": "CMake ne trouve pas CyNNL # Vérifier que CYNNL_DIR désigne la racine des sources intactes de CyNNL 0.4.0 et contient include/cynnl/core/executor.hpp . Avec CYNLMM_USE_INSTALLED_CYNNL=ON , fournir plutôt le paquet installé via CMAKE_PREFIX_PATH . Pour Vulkan, la dépendance doit exposer cynnl::core et cynnl::vk . Si le schéma des presets est refusé, utiliser CMake 3.25+ ou la commande de configuration explicite . Si le compilateur n'est pas détecté sous Windows, utiliser un terminal développeur x64. Pour travailler sans outils GPU, définir CYNLMM_ENABLE_VULKAN=OFF . L'asset ne se charge pas # Vérifier le Result et présenter son message de statut à l'utilisateur. Confirmer que le fichier est un asset .cynlmm de format version 1, pas un réseau .cynnl . Un échec de checksum indique des octets endommagés ou incohérents : recopier ou recréer l'asset plutôt que contourner la validation. Le chargement doit aussi valider la forme des réseaux et les normalisations. Le personnage se déplace dans le mauvais sens ou à la mauvaise échelle # Vérifier les mètres, +Y vers le haut, +Z vers l'avant, l'ordre des quaternions (w,x,y,z) et les transformations monde/local de l'hôte. DesiredMotion utilise une vitesse planaire monde. L'import BVH dispose de --bvh-scale et --bvh-zup ; appliquer la conversion une fois, sans la répéter sur un mouvement déjà converti. Suivre la référence de coordonnées . Si la vitesse dépend du rendu, utiliser update(dt) sur CPU ou accumuler des ticks fixes à 60 Hz sur Vulkan. Lire la pose après actualisation. Garder des identifiants valides et ne pas utiliser de spans périmés après une nouvelle actualisation. Le démarrage GPU est lent ou indisponible # La première création des pipelines peut être bien plus lente que l'animation en régime établi. Réutiliser un VkPipelineCache persistant et comparer les créations suivantes. Vérifier les capacités réelles du device et le backend choisi plutôt que la seule version Vulkan annoncée. Examiner les statuts de création et d'enregistrement. Une compilation CPU seule ne peut pas satisfaire --backend gpu . Pour les différences de pose, aligner le mode de parité CPU et l'émulation FP16 sur le GPU. Le mode CPU normal comprend verrouillage des pieds et transitions différents ; le comparer directement ne constitue pas un test de parité GPU. Aide complémentaire # Consulter les notes de version et le suivi des problèmes . Indiquer les versions CyNLMM/CyNNL, les options de compilation utiles, le backend, un petit échantillon de mouvement reproductible et l'erreur renvoyée. Utiliser des données de démonstration et des noms de fichiers portables pour partager un exemple.",
+      "headings": [
+        {
+          "id": "dependency",
+          "text": "CMake ne trouve pas CyNNL",
+          "level": 2
+        },
+        {
+          "id": "asset",
+          "text": "L'asset ne se charge pas",
+          "level": 2
+        },
+        {
+          "id": "coordinates",
+          "text": "Le personnage se déplace dans le mauvais sens ou à la mauvaise échelle",
+          "level": 2
+        },
+        {
+          "id": "gpu",
+          "text": "Le démarrage GPU est lent ou indisponible",
+          "level": 2
+        },
+        {
+          "id": "help",
+          "text": "Aide complémentaire",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "dependency",
+          "start": 28,
+          "end": 570
+        },
+        {
+          "anchor": "asset",
+          "start": 598,
+          "end": 968
+        },
+        {
+          "anchor": "coordinates",
+          "start": 1042,
+          "end": 1640
+        },
+        {
+          "anchor": "gpu",
+          "start": 1685,
+          "end": 2318
+        },
+        {
+          "anchor": "help",
+          "start": 2341,
+          "end": 2650
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/quickstart/build",
+        "#/fr/data-format/coordinates",
+        "https://github.com/MrMybal/CyNLMM/blob/main/VERSION.fr.md",
+        "https://github.com/MrMybal/CyNLMM/issues"
+      ],
+      "kind": "guide",
+      "revision": "4052afe7e92d"
+    }
+  ]
+}

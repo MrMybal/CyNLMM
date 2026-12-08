@@ -11,3 +11,19 @@ out/
 *.obj
 *.csv
 compile_commands.json
+
+# Local configuration, credentials and development tools
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+CMakeUserPresets.json
+.codex/
+.claude/
+node_modules/
+.npm-cache/
+.CyDocBuild/internal/
+.CyDocBuild/vendor/*.tgz
+__pycache__/
