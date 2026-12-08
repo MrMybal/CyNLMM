@@ -1,0 +1,92 @@
+name: CyNLMM Headless CPU CI
+
+# CPU-only (no Vulkan SDK, no GPU): cynlmm::core + cynlmm::bake + cynlmm-bake + cynlmm-tests-cpu.
+# CyNNL 0.4 is checked out next to CyNLMM from the repository named by the `CYNNL_REPO`
+# repository variable (owner/name); the jobs are skipped when it is not set.
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  cpu-headless-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang, cxx: clang++ }
+    steps:
+      - name: Checkout CyNLMM
+        uses: actions/checkout@v4
+        with:
+          path: CyNLMM
+
+      - name: Checkout CyNNL (sibling dependency, unmodified)
+        if: ${{ vars.CYNNL_REPO != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CYNNL_REPO }}
+          path: CyNNL
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+
+      - name: Configure (CPU-only headless)
+        if: hashFiles('CyNNL/CMakeLists.txt') != ''
+        env:
+          CC: ${{ matrix.compiler.cc }}
+          CXX: ${{ matrix.compiler.cxx }}
+        run: |
+          cmake -S CyNLMM -B build-cpu -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCYNNL_DIR=$PWD/CyNNL \
+            -DCYNLMM_ENABLE_VULKAN=OFF \
+            -DCYNLMM_BUILD_TESTS=ON \
+            -DCYNLMM_BUILD_TOOLS=ON \
+            -DCYNLMM_BUILD_BENCHMARKS=ON \
+            -DCYNLMM_WARNINGS_AS_ERRORS=ON
+
+      - name: Build & Test
+        if: hashFiles('CyNNL/CMakeLists.txt') != ''
+        run: |
+          cmake --build build-cpu --parallel
+          ctest --test-dir build-cpu --output-on-failure
+
+      - name: Bake smoke test (tiny preset, CPU)
+        if: hashFiles('CyNNL/CMakeLists.txt') != ''
+        run: |
+          ./build-cpu/cynlmm-bake --preset tiny --backend cpu --out tiny.cynlmm
+          ./build-cpu/cynlmm-bench --quick --asset tiny.cynlmm
+
+  cpu-headless-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout CyNLMM
+        uses: actions/checkout@v4
+        with:
+          path: CyNLMM
+
+      - name: Checkout CyNNL (sibling dependency, unmodified)
+        if: ${{ vars.CYNNL_REPO != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CYNNL_REPO }}
+          path: CyNNL
+
+      - name: Configure, Build & Test (MSVC CPU-only headless)
+        if: hashFiles('CyNNL/CMakeLists.txt') != ''
+        run: |
+          cmake -S CyNLMM -B build-cpu -G "Visual Studio 17 2022" -A x64 `
+            -DCYNNL_DIR="$PWD/CyNNL" `
+            -DCYNLMM_ENABLE_VULKAN=OFF `
+            -DCYNLMM_BUILD_TESTS=ON `
+            -DCYNLMM_BUILD_TOOLS=ON `
+            -DCYNLMM_BUILD_BENCHMARKS=ON `
+            -DCYNLMM_WARNINGS_AS_ERRORS=ON
+          cmake --build build-cpu --config Release --parallel
+          ctest --test-dir build-cpu -C Release --output-on-failure
+          ./build-cpu/Release/cynlmm-bake.exe --preset tiny --backend cpu --out tiny.cynlmm
+          ./build-cpu/Release/cynlmm-bench.exe --quick --asset tiny.cynlmm

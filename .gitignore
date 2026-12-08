@@ -1,0 +1,13 @@
+build/
+build-*/
+out/
+.vs/
+.vscode/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.cynlmm
+*.obj
+*.csv
+compile_commands.json

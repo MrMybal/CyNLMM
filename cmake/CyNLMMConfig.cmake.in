@@ -1,0 +1,20 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+set(_cynlmm_with_vulkan @_cynlmm_cfg_vulkan@)
+if(_cynlmm_with_vulkan)
+    find_dependency(CyNNL 0.4 CONFIG COMPONENTS core vk)
+else()
+    find_dependency(CyNNL 0.4 CONFIG COMPONENTS core)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/CyNLMMTargets.cmake")
+
+set_and_check(CYNLMM_PUBLIC_SLANG_DIR "@PACKAGE_CYNLMM_INSTALL_SLANGDIR@")
+set_property(GLOBAL PROPERTY CYNLMM_PUBLIC_SLANG_DIR "${CYNLMM_PUBLIC_SLANG_DIR}")
+
+set(CyNLMM_core_FOUND TRUE)
+set(CyNLMM_bake_FOUND TRUE)
+set(CyNLMM_vk_FOUND ${_cynlmm_with_vulkan})
+check_required_components(CyNLMM)
